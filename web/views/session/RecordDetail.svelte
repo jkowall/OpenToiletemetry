@@ -3,12 +3,15 @@
   import { M } from '../../../src/contracts/metric-ids.ts'
   import Panel from '../../design/Panel.svelte'
   import Value from '../../design/Value.svelte'
-  import { bristolSourceText, observation, recordedStool, recordedVoid, scores, stoolFields, voidFields, voidStamp } from './records.ts'
+  import { bristolSourceText, NO_STOOL_OBSERVATION, observation, recordedStool, recordedVoid, scores, stoolFields, stoolObservation, voidFields, voidFlowNote, voidStamp } from './records.ts'
 
   let { session, defs, timezone, demo = false }: { session: DerivedSession; defs: Map<string, MetricDef>; timezone: string; demo?: boolean } = $props()
   // Release C3: name who supplied the Bristol type; a user entry is never a device reading.
   const bristolSource = $derived(typeof session.metrics[M.stoolBristol]?.v === 'number'
     ? bristolSourceText(session.metrics[M.stoolBristol], session.stool?.bristolSource) : null)
+  // H1: only a stool session under the shared rule has a stool observation; a record that
+  // holds only zero or timing rows is not shown as one.
+  const stool = $derived(stoolObservation(session))
 </script>
 
 <section aria-labelledby="scores-title">
@@ -45,7 +48,7 @@
         </dd></div>
       </dl>
       <p class="note">
-        {v.flowAvailable ? 'Flow measurements are usable for this void.' : 'The record has no usable pair of average and peak flow measurements.'}
+        {voidFlowNote(session, v)}
         The optical osmolality unit is unverified.
       </p>
     </article>
@@ -55,8 +58,8 @@
 </Panel>
 
 <Panel title="Stool record">
-  {#if session.stool}
-    {@const st = session.stool}
+  {#if stool}
+    {@const st = stool}
     <dl class="observations">
       <div><dt>Bristol type</dt><dd>
         <Value value={session.metrics[M.stoolBristol]} def={defs.get(M.stoolBristol)} kind="measured" />
@@ -71,7 +74,7 @@
       <ul>{#each [...st.userFeatures, ...st.userSymptoms] as entry}<li>{entry}</li>{/each}</ul>
     {/if}
   {:else}
-    <p class="note">No stool observation recorded in this session.</p>
+    <p class="note">{NO_STOOL_OBSERVATION}</p>
   {/if}
 </Panel>
 

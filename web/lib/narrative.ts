@@ -21,7 +21,14 @@ export function captionParts(text: string): Caption {
   return { text: text.slice(0, match.index), kind: match[1] === 'made-up input' ? 'input' : match[1] as MetricKind }
 }
 
-const pause: Caption = { text: 'Flow pause (from intermittency)', kind: 'modeled' }
+/**
+ * Caption over a zero-rate span the compiler drew between lobes. Every real void has a
+ * device active time about 10% longer than its flow time (onset and tail detection), so a
+ * drawn gap is a modeled reading of that excess, never evidence of an interrupted stream
+ * (H4). The modeled badge is rendered from `kind`.
+ */
+export const GAP_CAPTION_TEXT = 'Gap between active time and flow time'
+const pause: Caption = { text: GAP_CAPTION_TEXT, kind: 'modeled' }
 type CaptionWindow = { start: number; captions: Caption[]; duringPause: Caption[]; paused: boolean }
 const emptyWindow: CaptionWindow = { start: -Infinity, captions: [], duringPause: [pause], paused: false }
 const tracks = new WeakMap<FlushScript, CaptionWindow[]>()

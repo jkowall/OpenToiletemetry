@@ -11,6 +11,7 @@
   import Segmented from '../../design/Segmented.svelte'
   import Value from '../../design/Value.svelte'
   import { sessionCell } from '../../lib/table.ts'
+  import { NO_FLOW_WITH_STOOL } from '../../lib/coverage.ts'
   import Reconstruction from './Reconstruction.svelte'
   import { recentPlot, scatterPlot, shapePlot, voidHref, voidStamp } from './charts.ts'
   import { dailyWindowNote, flowStudy, referenceHeading, referenceIntervalText } from './study.ts'
@@ -63,6 +64,12 @@
         <div><dt>Flow coverage</dt><dd>{#if study.total}{fmtPercent(study.usable / study.total, 1)} <Badge kind="derived" />
           <small>{fmtNumber(study.usable, 0)} of {fmtNumber(study.total, 0)} voids have usable flow.</small>
           {:else}<Reason reason="No voids recorded." />{/if}</dd></div>
+        {#if study.withStool}
+          <div data-testid="flow-coverage-without-stool"><dt>Flow coverage, sessions without stool</dt><dd>{#if study.withoutStool.total}{fmtPercent(study.withoutStool.usable / study.withoutStool.total, 1)} <Badge kind="derived" />
+            <small>{fmtNumber(study.withoutStool.usable, 0)} of {fmtNumber(study.withoutStool.total, 0)} voids have usable flow.</small>
+            {:else}<Reason reason="No voids in sessions without stool." />{/if}
+            <small>{NO_FLOW_WITH_STOOL} {fmtNumber(study.withStool, 0)} {study.withStool === 1 ? 'void is' : 'voids are'} in such sessions.</small></dd></div>
+        {/if}
         <div><dt>Plotted voids</dt><dd>{fmtNumber(inputs.length, 0)} <Badge kind="derived" /></dd></div>
         <div><dt>Fit-eligible voids</dt><dd>{fmtNumber(study.eligible, 0)} <Badge kind="derived" /></dd></div>
       </dl>

@@ -2,10 +2,36 @@ import type { DerivedSession, MetricDef, MetricValue, StoolRecord, VoidRecord } 
 import { M } from '../../../src/contracts/metric-ids.ts'
 import { knownRealDurationOf } from '../../../src/script/index.ts'
 import { effectiveKind, fmtDay, fmtHour, fmtLocalStamp, fmtSessionDuration, localClock, parseDay } from '#source/ui-core/lib/format.ts'
-import { rawRowsForMetric, sessionKind, voidHour } from '#source/ui-core/lib/shape.ts'
+import { isStoolSession, rawRowsForMetric, voidHour } from '#source/ui-core/lib/shape.ts'
+import { NO_FLOW_WITH_STOOL } from '../../lib/coverage.ts'
 
-export const sessionType = (s: DerivedSession): string =>
-  ({ urine: 'Urination', stool: 'Bowel movement', both: 'Combined session', other: 'Session' })[sessionKind(s)]
+/**
+ * Where the record came from, named for every session the device did not record (H6). The
+ * Throne API documents THRONE_DEVICE, APP_IMAGE (a photo logged in the app: Bristol type and
+ * gut score, no device timing) and MANUAL. Anything else, including a missing type, is an
+ * unrecognised record type; the raw string is never echoed into the header.
+ */
+export function sessionSourceLabel(type: unknown): string | null {
+  const t = typeof type === 'string' ? type.trim().toUpperCase() : ''
+  if (t === 'THRONE_DEVICE') return null
+  if (t === 'APP_IMAGE') return 'photo entry'
+  if (t === 'MANUAL') return 'manual entry'
+  return 'unrecognised record type'
+}
+
+/**
+ * The session header. Stool presence follows the shared rule (isStoolSession), so a record
+ * that holds only zero or timing rows is never called a bowel movement; a session with a
+ * void counts as a urination even when the flag is missing. Non-device records name their
+ * source, e.g. 'Bowel movement (photo entry)'.
+ */
+export function sessionType(s: DerivedSession): string {
+  const stool = isStoolSession(s)
+  const urine = s.hasUrination === true || s.voids.length > 0
+  const base = stool && urine ? 'Combined session' : stool ? 'Bowel movement' : urine ? 'Urination' : 'Session'
+  const source = sessionSourceLabel(s.type)
+  return source ? `${base} (${source})` : base
+}
 
 export function sessionDuration(session: DerivedSession, def?: MetricDef) {
   const metric = session.metrics[M.sessionDuration]
@@ -76,9 +102,40 @@ export function voidStamp(s: DerivedSession, v: VoidRecord, timezone: string): s
   return v.t && Number.isFinite(Date.parse(v.t)) ? fmtHour(voidHour(s, v, timezone)) : null
 }
 
-/** Bristol 1 is separate lumps: its modeled length is the pieces laid end to end (visual D8). */
-export function stoolLengthLabel(st: Pick<StoolRecord, 'bristol'> | null | undefined): string {
-  return st?.bristol === 1 ? 'Stool length, all pieces combined' : 'Stool length'
+/**
+ * The modeled stool length is a session total. Bristol 1 is separate lumps: its length is
+ * the pieces laid end to end (visual D8). With more than one evacuation it is every
+ * evacuation combined, never the length of one drawn piece (C1).
+ */
+export function stoolLengthLabel(st: (Pick<StoolRecord, 'bristol'> & Partial<Pick<StoolRecord, 'evacuations'>>) | null | undefined): string {
+  if (st?.bristol === 1) return 'Stool length, all pieces combined'
+  const n = st?.evacuations
+  return typeof n === 'number' && Number.isFinite(n) && n > 1 ? 'Stool length, all evacuations combined' : 'Stool length'
+}
+
+/** RecordDetail's text when a session is not a stool session under the shared rule (H1). */
+export const NO_STOOL_OBSERVATION = 'No stool observation recorded in this session.'
+
+/**
+ * The stool record RecordDetail shows, or null. Only a stool session under the shared rule
+ * (isStoolSession) has one: a StoolRecord that holds only timing or zero rows is not a
+ * stool observation and is never shown in the Stool record panel (H1).
+ */
+export function stoolObservation(s: DerivedSession): StoolRecord | null {
+  return s.stool && isStoolSession(s) ? s.stool : null
+}
+
+/**
+ * The note under a void in RecordDetail. A combined visit (stool and urination) has no
+ * flow or volume because the device does not report them there, which is said plainly so it
+ * does not read as a failed measurement (H8). An average without a peak is usable (H3).
+ */
+export function voidFlowNote(s: Pick<DerivedSession, 'hasStool' | 'hasUrination' | 'stool'>, v: VoidRecord): string {
+  if (v.flowAvailable) return 'Flow measurements are usable for this void.'
+  if (v.avgFlowAvailable) return 'Peak flow was not reported; average flow is usable.'
+  const combined = s.hasUrination === true && isStoolSession(s)
+  if (combined && v.volumeMl === null && v.qAvgMlS === null && v.qMaxMlS === null) return NO_FLOW_WITH_STOOL
+  return 'The record has no usable pair of average and peak flow measurements.'
 }
 
 /**
@@ -104,23 +161,51 @@ export interface Readout {
   unit: string
 }
 
+const hasValue = (mv: MetricValue | undefined): mv is MetricValue => mv !== undefined && mv.v !== null && mv.v !== undefined
+
+/** Volume, then the peak flow, or the average when the device reported no peak (H3). */
+function urineReadouts(v: VoidRecord): Readout[] {
+  const volume: Readout = { id: M.urineVolume, label: 'Void volume', value: recordedVoid(v, voidFields[0]), kind: 'measured', unit: 'mL' }
+  const peak = recordedVoid(v, voidFields[2])
+  const avg = recordedVoid(v, voidFields[1])
+  if (!hasValue(peak) && hasValue(avg)) {
+    return [
+      volume,
+      { id: M.urineFlowAvg, label: 'Average flow', value: avg, kind: 'measured', unit: 'mL/s' },
+      { id: M.urineExitVelocityMean, label: 'Mean exit velocity', value: v.metrics[M.urineExitVelocityMean], kind: 'modeled', unit: 'm/s' },
+    ]
+  }
+  return [
+    volume,
+    { id: M.urineFlowMax, label: 'Peak flow', value: peak, kind: 'measured', unit: 'mL/s' },
+    { id: M.urineExitVelocityPeak, label: 'Peak exit velocity', value: v.metrics[M.urineExitVelocityPeak], kind: 'modeled', unit: 'm/s' },
+  ]
+}
+
+/**
+ * The overview hero (H8). The urine block leads only when the first void has a measured
+ * volume. Otherwise a stool session (isStoolSession) shows its stool readouts, plus the
+ * osmolality estimate and hydration score a combined visit does carry, rather than three
+ * unavailable urine values: the device reports no volume or flow when stool is present.
+ * Anything else keeps the urine block so its reasons still show.
+ */
 export function latestReadouts(s: DerivedSession): Readout[] {
   const v = s.voids[0]
-  if (v) {
-    return [
-      { id: M.urineVolume, label: 'Void volume', value: recordedVoid(v, voidFields[0]), kind: 'measured', unit: 'mL' },
-      { id: M.urineFlowMax, label: 'Peak flow', value: recordedVoid(v, voidFields[2]), kind: 'measured', unit: 'mL/s' },
-      { id: M.urineExitVelocityPeak, label: 'Peak exit velocity', value: v.metrics[M.urineExitVelocityPeak], kind: 'modeled', unit: 'm/s' },
-    ]
-  }
-  if (s.stool) {
-    return [
+  if (v && hasValue(recordedVoid(v, voidFields[0]))) return urineReadouts(v)
+  const st = stoolObservation(s)
+  if (st) {
+    const out: Readout[] = [
       { id: M.stoolBristol, label: 'Bristol type', value: s.metrics[M.stoolBristol], kind: 'measured', unit: '' },
-      { id: M.stoolEvacuations, label: 'Evacuations', value: recordedStool(s, s.stool, stoolFields[3]), kind: 'measured', unit: stoolFields[3].unit },
-      { id: M.stoolLength, label: stoolLengthLabel(s.stool), value: s.metrics[M.stoolLength], kind: 'modeled', unit: 'cm' },
+      { id: M.stoolEvacuations, label: 'Evacuations', value: recordedStool(s, st, stoolFields[3]), kind: 'measured', unit: stoolFields[3].unit },
+      { id: M.stoolLength, label: stoolLengthLabel(st), value: s.metrics[M.stoolLength], kind: 'modeled', unit: 'cm' },
     ]
+    const osmolality = v ? recordedVoid(v, voidFields[4]) : undefined
+    if (hasValue(osmolality)) out.push({ id: M.urineOsmolality, label: 'Optical osmolality estimate', value: osmolality, kind: 'measured', unit: voidFields[4].unit })
+    const hydration = s.metrics[M.throneHydration]
+    if (hasValue(hydration)) out.push({ id: M.throneHydration, label: 'Hydration score', value: hydration, kind: 'measured', unit: '' })
+    return out
   }
-  return []
+  return v ? urineReadouts(v) : []
 }
 
 /**

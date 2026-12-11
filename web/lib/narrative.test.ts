@@ -9,7 +9,7 @@ import { createRecordingContext } from '../../src/skins/clay/recording-context.t
 import { describeEvents, realTimeAt } from '#source/ui-core/replay/describe.ts'
 import { createLabels } from '../stage/labels.ts'
 import { intervalNote, replayHud } from './hud.ts'
-import { activeCaptions, captionParts, emittingAt, narrativeScript } from './narrative.ts'
+import { activeCaptions, captionParts, emittingAt, GAP_CAPTION_TEXT, narrativeScript } from './narrative.ts'
 import { narrativeSkin, narrativeSolver } from './narrative-playback.ts'
 import { eventDescriptions } from './replay-description.ts'
 
@@ -114,7 +114,11 @@ it('labels a zero-rate lobe gap in live and burned captions and clears it on bac
   const during = (start + event.curve[end]!.t) / 2
   const before = activeCaptions(script, start - .1)
   const paused = activeCaptions(script, during)
-  expect(paused[0]).toMatchObject({ text: expect.stringContaining('Flow pause'), kind: 'modeled' })
+  expect(paused[0]).toMatchObject({ text: GAP_CAPTION_TEXT, kind: 'modeled' })
+  // H4: the drawn gap is the modeled excess of active time over flow time, not a symptom;
+  // the caption never calls it a pause or intermittency.
+  expect(paused[0]!.text).toBe('Gap between active time and flow time')
+  expect(paused[0]!.text).not.toMatch(/pause|intermitten/i)
   expect(activeCaptions(script, during + .001)).toBe(paused)
   expect(activeCaptions(script, start - .1)).toBe(before)
   const labels = createLabels()
@@ -122,7 +126,7 @@ it('labels a zero-rate lobe gap in live and burned captions and clears it on bac
     const rec = createRecordingContext()
     labels.prepare(rec.ctx, 960, 540, script, at, false)
     labels.paint(rec.ctx, 960, 540, true)
-    expect(rec.texts().some(t => t.includes('Flow pause'))).toBe(isPaused)
+    expect(rec.texts().some(t => t.includes(GAP_CAPTION_TEXT))).toBe(isPaused)
   }
 })
 
@@ -300,7 +304,7 @@ it('limits modeled pauses after a simultaneous stool release compresses active f
   const event = script.events.find(e => e.kind === 'urine')!
   let paused = 0
   for (let t = event.t0; t < event.t1; t += SIM_DT) {
-    if (activeCaptions(script, t).some(c => c.text.startsWith('Flow pause'))) paused += SIM_DT
+    if (activeCaptions(script, t).some(c => c.text === GAP_CAPTION_TEXT)) paused += SIM_DT
   }
   expect(paused / (event.t1 - event.t0)).toBeLessThanOrEqual(.30)
 })
