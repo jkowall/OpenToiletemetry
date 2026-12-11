@@ -438,7 +438,8 @@ function addVoidItems(
     peakMeasured
       ? 'reconstructed'
       : avgMeasured
-        ? 'reconstructed from the measured average (default shape; peak not reported)'
+        ? // "no usable peak" covers both an absent peak row and a peak derive rejected
+          'reconstructed from the measured average (default shape; no usable peak)'
         : plan.flowInconsistent
           ? 'default shape (delivered flow values are inconsistent)'
           : 'default shape',

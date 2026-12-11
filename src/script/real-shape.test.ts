@@ -333,7 +333,7 @@ describe('H3: a measured average flow without a peak is used and shown as measur
     expect(hud(script, M.urineShapeFactor)).toEqual([])
     expect(hud(script, M.urineExitVelocityPeak)).toEqual([])
     expect(hud(script, HUD_LOCAL.urinePeakDrawn)).toEqual([])
-    expect(hud(script, HUD_LOCAL.flowCurve)[0]!.value).toMatch(/measured average.*default shape/)
+    expect(hud(script, HUD_LOCAL.flowCurve)[0]!.value).toBe('reconstructed from the measured average (default shape; no usable peak)')
   })
 
   it('the pair keeps every peak readout, and a long void is flagged capped', () => {
