@@ -179,6 +179,12 @@ function normVoid(x: unknown, sessionId: string, i: number, bad: Counter): VoidR
     // only a strict hex colour survives: a dataset string never reaches CSS (ui-01)
     colorHex: normaliseHexColor(v.colorHex),
     flowAvailable: v.flowAvailable === true,
+    // a file written before the field existed: the rule derive applies (the pair, or a
+    // positive average with no peak), which is what the field would have said
+    avgFlowAvailable:
+      typeof v.avgFlowAvailable === 'boolean'
+        ? v.avgFlowAvailable
+        : v.flowAvailable === true || (numOrNull(v.qMaxMlS) === null && (numOrNull(v.qAvgMlS) ?? 0) > 0),
     metrics: normMetrics(v.metrics, bad),
   }
 }
@@ -347,6 +353,7 @@ export function validateDataset(x: unknown): DerivedDataset {
       daysWithSessions: num(cov.daysWithSessions, days.filter((day) => day.sessionCount > 0).length),
       daysTotal: num(cov.daysTotal, days.length),
       flowCoverage: numOrNull(cov.flowCoverage),
+      ...(cov.avgFlowCoverage === undefined ? {} : { avgFlowCoverage: numOrNull(cov.avgFlowCoverage) }),
       ...sessionsDropped(cov.sessionsDropped),
     },
   }

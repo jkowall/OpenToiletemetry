@@ -78,7 +78,8 @@ export type Buoyancy = 'sinking' | 'floating' | 'mixed'
  *    exactly one VoidRecord with volumeMl null. A zero, empty or invalid row is not
  *    evidence of a void: the API sends active-time.pee = '0' on stool-only visits and on
  *    visits with neither activity. A combined visit (stool and urination) carries colour
- *    and osmolality but no volume, so it still gets its one void.
+ *    and osmolality but no volume, so it still gets its one void. The device never reports
+ *    volume or flow when stool is present, so that void's volume reason says so.
  *  - The one-row per-void series (urine.flow.avg, urine.flow.max, osmolality,
  *    active-time.pee) are matched ONE-TO-ONE BY RANK: if a series has exactly |V| rows (or
  *    exactly 1 row when there is exactly 1 void), the k-th row in (timestamp, index) order
@@ -97,7 +98,12 @@ export interface VoidRecord {
   /** stable key: `${sessionId}#v${index}` */
   key: string
   index: number
-  /** timestamp of the urine.volume row when it differs from the session start, else null */
+  /**
+   * Timestamp of the void's urine.volume row (per the real-account probe, the void START;
+   * often equal to the session start), or null when the void has no usable volume row (a
+   * combined visit, or a void built from other urine evidence). A consumer that needs an
+   * instant treats null as the session start, without calling it measured timing.
+   */
   t: string | null
   volumeMl: number | null
   qAvgMlS: number | null
@@ -111,8 +117,18 @@ export interface VoidRecord {
    * samples (VOID CONSTRUCTION), so always one of the colours the device reported
    */
   colorHex: string | null
-  /** true when qAvgMlS > 0, qMaxMlS > 0 and qAvgMlS <= qMaxMlS */
+  /**
+   * The PAIR: true when qAvgMlS > 0, qMaxMlS > 0 and qAvgMlS <= qMaxMlS. Gates what needs
+   * the peak: the shape factor, the peak exit speed, fit eligibility and the residual.
+   */
   flowAvailable: boolean
+  /**
+   * The AVERAGE alone: true when qAvgMlS > 0 and, when qMaxMlS is present, qAvgMlS <=
+   * qMaxMlS. About 18% of real flow voids carry urine.flow.avg without urine.flow.max, so
+   * this can be true while flowAvailable is false. Gates what needs only the average: the
+   * flow time, the intermittency proxy and the mean exit speed. flowAvailable implies it.
+   */
+  avgFlowAvailable: boolean
   /** void-scope metric values keyed by metric id */
   metrics: Record<string, MetricValue>
 }
@@ -319,8 +335,14 @@ export interface DerivedDataset {
     lastDay: string | null
     daysWithSessions: number
     daysTotal: number
-    /** share of voids with flowAvailable, null when there are no voids */
+    /** share of voids with flowAvailable (average AND peak), null when there are no voids */
     flowCoverage: number | null
+    /**
+     * share of voids with avgFlowAvailable (a usable average, with or without a peak),
+     * null when there are no voids. Always >= flowCoverage. Absent in files written before
+     * the field existed.
+     */
+    avgFlowCoverage?: number | null
     /**
      * Sessions derive received but left out of the dataset because their start time was
      * unusable. Omitted or all zero when nothing was dropped.
@@ -338,10 +360,12 @@ export type DeriveFn = (
 
 /**
  * CLARIFICATIONS (after wave 1; no type changes):
- *  - VoidRecord.t is the timestamp of the void's rows exactly as delivered. The API does not
- *    document whether it marks the start or the end of the void (the day-one probe report
- *    is meant to answer this). Consumers that need a start time treat t as the start; when
- *    start + duration overruns the session they fall back to reading t as the end. Any
+ *  - VoidRecord.t is the timestamp of the void's urine.volume row exactly as delivered. The
+ *    API does not document whether it marks the start or the end of the void; the
+ *    real-account probe found the rows at the void START (usually equal to startTime), so
+ *    t is set whenever the row exists, even when it equals the session start. Consumers
+ *    treat t as the start; when start + duration overruns the session they may still fall
+ *    back to reading t as the end. Any
  *    placement that differs from the delivered timestamp, or that had no timestamp at all,
  *    must be labelled as modeled timing (a HUD item), never shown as measured.
  *  - A consumer that meets a MetricKind outside the three contract values treats it as

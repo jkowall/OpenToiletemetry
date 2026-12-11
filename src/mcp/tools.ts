@@ -876,7 +876,10 @@ function formatVoid(ds: DerivedDataset, v: VoidRecord, sessionId: string, positi
       v.colorHex === null || HEX_COLOUR_RE.test(v.colorHex)
         ? { v: v.colorHex, kind: 'measured', src: 'urine.color.avg' }
         : { v: null, kind: 'measured', src: 'urine.color.avg', reason: 'not a #rrggbb colour' },
+    // the pair (average and peak), and the average alone (F2: about 18% of real flow
+    // voids have an average without a peak, and their average is still measured)
     flowAvailable: v.flowAvailable,
+    avgFlowAvailable: v.avgFlowAvailable === true,
     metrics: formatMetrics(ds, v.metrics),
   }
 }

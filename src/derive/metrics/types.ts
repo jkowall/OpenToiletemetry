@@ -80,6 +80,14 @@ export const STOOL_PRESENCE_TEXT =
 
 export const NEEDS_DATASET_REASON = 'needs dataset context; computed by derive'
 
+/**
+ * The missing reason of a void's volume in a session flagged hasStool. Real-account probe
+ * F1: the device reports urine.volume and urine.flow.* only on pee-only visits, never when
+ * the visit also has stool. This is systematic device behaviour, not a failed measurement.
+ */
+export const VOLUME_NOT_REPORTED_WITH_STOOL =
+  'urine.volume not present: the device does not report volume when stool is present'
+
 // ---------------------------------------------------------------- void scope
 
 /** Per-field facts for one void, including why a field is null. */
@@ -156,6 +164,11 @@ export interface SessionInput {
 
 export interface DayVoid {
   record: VoidRecord
+  /**
+   * The void's session is flagged hasStool. The device reports no volume or flow there
+   * (F1), so a missing volume has a known, systematic cause.
+   */
+  stoolSession: boolean
   /** instant of the void: its own timestamp, else the session start (whole milliseconds) */
   ms: number
   /** the same instant at full wire precision; gaps and intervals are measured on it when present */

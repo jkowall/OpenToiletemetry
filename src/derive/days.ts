@@ -168,7 +168,7 @@ export function buildDays(
         const t = v.t === null ? Number.NaN : Date.parse(v.t)
         at = Number.isFinite(t) ? { ms: t, sub: '' } : startAt
       }
-      ;(voidsByDay[idx] as DayVoid[]).push({ record: v, ms: at.ms, at, night: s.night })
+      ;(voidsByDay[idx] as DayVoid[]).push({ record: v, stoolSession: s.hasStool, ms: at.ms, at, night: s.night })
       if (isFitEligible(v) && v.volumeMl !== null && v.qMaxMlS !== null) {
         eligible.push({ volumeMl: v.volumeMl, qMaxMlS: v.qMaxMlS, dayIndex: idx })
       }

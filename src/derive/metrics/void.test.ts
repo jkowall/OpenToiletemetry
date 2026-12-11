@@ -84,6 +84,82 @@ describe('void metrics: worked numbers', () => {
     expect(oneVoid({ volume: '300', avg: '', max: '25' }).qAvgMlS).toBeNull()
   })
 
+  describe('average flow without a peak (F2: about 18% of real flow voids)', () => {
+    const avgOnly = { volume: '300', avg: '15', activeMicros: '22000000' }
+
+    it('keeps the measured average: flow time 20 s, intermittency about 0.0909, a mean exit speed', () => {
+      const v = oneVoid(avgOnly)
+      expect(v.qAvgMlS).toBe(15)
+      expect(v.qMaxMlS).toBeNull()
+      expect(v.avgFlowAvailable).toBe(true)
+      expect(v.flowAvailable).toBe(false)
+      expect(v.metrics[M.urineFlowAvg]).toMatchObject({ v: 15 })
+      expect(v.metrics[M.urineFlowTime]).toEqual({ v: 20 })
+      expect(v.metrics[M.urineIntermittency]!.v as number).toBeCloseTo(1 - 20 / 22, 12)
+      expect(v.metrics[M.urineIntermittency]!.v as number).toBeCloseTo(0.0909, 4)
+      const mean = v.metrics[M.urineExitVelocityMean]!
+      expect(mean.v as number).toBeCloseTo(15 / exitAreaMm2(80), 10)
+      expect(mean.lo!).toBeLessThan(mean.v as number)
+      expect(mean.hi!).toBeGreaterThan(mean.v as number)
+    })
+
+    it('the peak-dependent metrics stay null and say the peak is missing, not that the average is unusable', () => {
+      const v = oneVoid(avgOnly)
+      for (const id of [M.urineShapeFactor, M.urineExitVelocityPeak]) {
+        expect(v.metrics[id]!.v, id).toBeNull()
+        expect(v.metrics[id]!.reason, id).toMatch(/^urine\.flow\.max not present/)
+      }
+      expect(v.metrics[M.urineFlowMax]!.v).toBeNull()
+      expect(v.metrics[M.urineFitEligible]).toEqual({ v: 0 })
+    })
+
+    it('a present peak below the average contradicts it: neither flag, and the average metrics say why', () => {
+      const v = oneVoid({ ...avgOnly, max: '10' })
+      expect(v.avgFlowAvailable).toBe(false)
+      expect(v.flowAvailable).toBe(false)
+      for (const id of [M.urineFlowTime, M.urineIntermittency, M.urineExitVelocityMean]) {
+        expect(v.metrics[id]!.v, id).toBeNull()
+        expect(v.metrics[id]!.reason, id).toMatch(/^average flow not available/)
+      }
+      expect(v.metrics[M.urineShapeFactor]!.reason).toMatch(/^flow not available/)
+    })
+
+    it('a zero or missing average is not available either way', () => {
+      for (const vals of [{ volume: '300', avg: '0' }, { volume: '300' }, { volume: '300', max: '25' }]) {
+        const v = oneVoid(vals)
+        expect(v.avgFlowAvailable, JSON.stringify(vals)).toBe(false)
+        expect(v.metrics[M.urineFlowTime]!.reason).toMatch(/^average flow not available/)
+      }
+    })
+
+    it('an ambiguous peak (row count mismatch) keeps the average and says why the peak is missing', () => {
+      const s = normaliseSession(
+        rawSession({
+          hasUrination: true,
+          metrics: [
+            metric('urine.volume', '300'),
+            metric('urine.flow.avg', '15'),
+            metric('urine.flow.max', '25'),
+            metric('urine.flow.max', '26'),
+          ],
+        }),
+        UTC_SETTINGS,
+      )!
+      const v = s.voids[0]!
+      expect([v.flowAvailable, v.avgFlowAvailable]).toEqual([false, true])
+      expect(v.metrics[M.urineFlowTime]).toEqual({ v: 20 })
+      expect(v.metrics[M.urineShapeFactor]!.reason).toBe(
+        '2 urine.flow.max rows for 1 voids: ambiguous, not matched (the average flow alone does not give the peak)',
+      )
+    })
+
+    it('the pair implies the average flag', () => {
+      const v = oneVoid({ volume: '300', avg: '15', max: '25' })
+      expect(v.flowAvailable).toBe(true)
+      expect(v.avgFlowAvailable).toBe(true)
+    })
+  })
+
   it('flow time needs V > 0', () => {
     const v = oneVoid({ volume: '0', avg: '15', max: '25' })
     expect(v.metrics[M.urineFlowTime]).toEqual({ v: null, reason: 'urine.volume is not greater than 0' })

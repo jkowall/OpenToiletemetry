@@ -29,6 +29,7 @@ function voidRec(sessionId: string, index: number, volumeMl: number): VoidRecord
     osmolality: null,
     colorHex: null,
     flowAvailable: true,
+    avgFlowAvailable: true,
     metrics: {
       'urine.volume': { v: volumeMl, kind: 'measured', src: 'urine.volume' },
       'urine.exit_velocity.peak': { v: 3.2, lo: 2.5, hi: 4.1 },

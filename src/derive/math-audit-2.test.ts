@@ -166,7 +166,8 @@ describe('g3r-003: coverage gaps are measured on full-precision instants', () =>
     const ds = days('2026-12-01T13:00:00.000100Z')
     // the emitted start is truncated to the millisecond, which used to make the gap exactly 6 h
     expect(ds.sessions[0]!.start).toBe('2026-12-01T13:00:00.000Z')
-    expect(ds.sessions[0]!.voids[0]!.t).toBeNull()
+    // the volume row sits at the start (F4: it marks the void start), so t is that instant
+    expect(ds.sessions[0]!.voids[0]!.t).toBe('2026-12-01T13:00:00.000Z')
     const d = ds.days[0]!
     expect(d.voidCount).toBe(3)
     expect(d.coverageOk).toBe(false)

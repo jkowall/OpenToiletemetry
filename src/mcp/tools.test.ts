@@ -193,6 +193,14 @@ describe('get_session', () => {
     expect(r.session.rawSeriesNames).toEqual(['urine.volume'])
     expect(r.session.rawSeries).toBeUndefined()
   })
+  it('exposes avgFlowAvailable beside flowAvailable (F2: an average without a peak is still usable)', () => {
+    const s = structuredClone(ds)
+    Object.assign(s.sessions[0]!.voids[0]!, { qMaxMlS: null, flowAvailable: false, avgFlowAvailable: true })
+    const v = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([v.flowAvailable, v.avgFlowAvailable]).toEqual([false, true])
+    const both = (getSession(ds, { id: ds.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([both.flowAvailable, both.avgFlowAvailable]).toEqual([true, true])
+  })
   it('a modeled value with no band still states kind and null band; null values keep reason', () => {
     const s = structuredClone(ds)
     s.sessions[0]!.voids[0]!.metrics['urine.exit_velocity.peak'] = { v: null, reason: 'no flow' }

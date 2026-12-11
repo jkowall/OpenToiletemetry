@@ -121,6 +121,7 @@ export function buildPlaygroundSession(rawInputs: Partial<PlaygroundInputs>): De
           osmolality: null,
           colorHex: null,
           flowAvailable: true,
+          avgFlowAvailable: true,
           metrics: {},
         },
       ]

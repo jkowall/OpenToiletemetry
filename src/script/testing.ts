@@ -32,9 +32,16 @@ export function makeVoid(overrides: Partial<VoidRecord> = {}): VoidRecord {
     osmolality: null,
     colorHex: '#e0c860',
     flowAvailable: true,
+    avgFlowAvailable: true,
     metrics: {},
   }
-  return { ...base, ...overrides }
+  const v = { ...base, ...overrides }
+  // unless a test sets it, the average flag follows derive's rule for the values given:
+  // the pair, or a positive average with no peak
+  if (overrides.avgFlowAvailable === undefined) {
+    v.avgFlowAvailable = v.flowAvailable || (v.qMaxMlS === null && v.qAvgMlS !== null && v.qAvgMlS > 0)
+  }
+  return v
 }
 
 export function makeStool(overrides: Partial<StoolRecord> = {}): StoolRecord {

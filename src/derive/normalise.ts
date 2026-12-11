@@ -18,7 +18,7 @@ import {
 } from '../contracts/throne.ts'
 import { hexToLab, summariseLab, type Lab } from './color.ts'
 import { SESSION_METRICS } from './metrics/session.ts'
-import type { SessionFacts, SessionInput, VoidFacts, VoidInput } from './metrics/types.ts'
+import { VOLUME_NOT_REPORTED_WITH_STOOL, type SessionFacts, type SessionInput, type VoidFacts, type VoidInput } from './metrics/types.ts'
 import { VOID_METRICS } from './metrics/void.ts'
 import {
   asBristol,
@@ -424,6 +424,7 @@ function buildVoidFacts(
   start: Instant,
   end: Instant | null,
   hasUrination: boolean,
+  hasStool: boolean,
 ): BuiltVoid[] {
   const volumeRows = table.rows(S.urineVolume)
   const count = volumeRows.length > 0 ? volumeRows.length : hasUrination || hasUrineEvidence(table) ? 1 : 0
@@ -451,12 +452,17 @@ function buildVoidFacts(
     let t: string | null = null
     let at = start
     if (volRow === undefined) {
-      volume = missing(`${S.urineVolume} not present`)
+      // F1: the device reports volume and flow only on pee-only visits, never when the
+      // visit also has stool, so a combined visit's void says so instead of looking broken
+      volume = missing(hasStool ? VOLUME_NOT_REPORTED_WITH_STOOL : `${S.urineVolume} not present`)
     } else {
       volume = numericFact(S.urineVolume, volRow.value)
-      // "differs from the session start" is decided at full wire precision; the emitted
-      // string keeps the fixed millisecond form every other timestamp in the dataset has
-      if (Number.isFinite(volRow.at.ms) && compareInstants(volRow.at, start) !== 0) {
+      // F4: the row marks the void START, usually at startTime itself. t is set whenever
+      // the row has a usable instant, even one equal to the session start, so "row at the
+      // start" (measured timing) and "no row" (no timing) stay distinct. The emitted
+      // string keeps the fixed millisecond form every other timestamp in the dataset has;
+      // `at` keeps the full wire precision.
+      if (Number.isFinite(volRow.at.ms)) {
         t = new Date(volRow.at.ms).toISOString()
         at = volRow.at
       }
@@ -484,6 +490,9 @@ function buildVoidFacts(
         osmolality: facts.osmolality.value,
         colorHex: facts.colorHex.value,
         flowAvailable: qAvg !== null && qMax !== null && qAvg > 0 && qMax > 0 && qAvg <= qMax,
+        // F2: about 18% of real flow voids carry urine.flow.avg without urine.flow.max; the
+        // average is still a measurement, unless a present peak contradicts it
+        avgFlowAvailable: qAvg !== null && qAvg > 0 && (qMax === null || qAvg <= qMax),
       },
       facts,
       at,
@@ -574,7 +583,7 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
           : fact(elapsed.value, 'endTime-startTime')
 
   // voids first: the urination active time of the visit is the sum over its voids
-  const voidFacts = buildVoidFacts(table, id, start, endUsable ? end : null, hasUrination)
+  const voidFacts = buildVoidFacts(table, id, start, endUsable ? end : null, hasUrination, hasStool)
 
   const facts: SessionFacts = {
     totalSessionS: firstOf(

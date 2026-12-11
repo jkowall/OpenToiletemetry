@@ -187,6 +187,7 @@ export const derive: DeriveFn = (sessions, settings, opts) => {
   )
   const voids = out.flatMap((s) => s.voids)
   const flowCount = voids.filter((v) => v.flowAvailable).length
+  const avgFlowCount = voids.filter((v) => v.avgFlowAvailable).length
 
   const dataset: DerivedDataset = {
     schemaVersion: 1,
@@ -209,6 +210,7 @@ export const derive: DeriveFn = (sessions, settings, opts) => {
       daysWithSessions: days.filter((d) => d.sessionCount > 0).length,
       daysTotal: days.length,
       flowCoverage: voids.length === 0 ? null : flowCount / voids.length,
+      avgFlowCoverage: voids.length === 0 ? null : avgFlowCount / voids.length,
     },
   }
   // the field is omitted when nothing was dropped

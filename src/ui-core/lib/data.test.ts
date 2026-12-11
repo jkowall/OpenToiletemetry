@@ -131,6 +131,20 @@ describe('validateDataset normalisation', () => {
     expect(s?.stool).toMatchObject({ bristol: 4, tpWads: null, timeToFirstS: null, userFeatures: [], userSymptoms: [] })
   })
 
+  it('fills avgFlowAvailable on a void from a file written before the field existed, by derive\'s rule', () => {
+    const d = base()
+    const s0 = (d.sessions as Record<string, unknown>[])[0] as Record<string, unknown>
+    s0.voids = [
+      { index: 0, qAvgMlS: 15, qMaxMlS: null, flowAvailable: false },
+      { index: 1, qAvgMlS: 15, qMaxMlS: 25, flowAvailable: true },
+      { index: 2, qAvgMlS: 30, qMaxMlS: 25, flowAvailable: false },
+      { index: 3, qAvgMlS: null, qMaxMlS: null, flowAvailable: false },
+      { index: 4, qAvgMlS: 15, qMaxMlS: null, flowAvailable: false, avgFlowAvailable: false },
+    ]
+    const v = validateDataset(d)
+    expect(v.sessions[0]!.voids.map((x) => x.avgFlowAvailable)).toEqual([true, true, false, false, false])
+  })
+
   it('drops entries without an id and duplicates that would break keyed lists', () => {
     const d = base()
     const sessions = d.sessions as unknown[]

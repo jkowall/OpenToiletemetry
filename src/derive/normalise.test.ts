@@ -92,9 +92,9 @@ describe('void construction', () => {
     expect(norm({ hasUrination: false, metrics: [metric('urine.osmolality.max-estimate', '500')] }).voids).toHaveLength(1)
   })
 
-  it('t is null when the volume timestamp equals the session start', () => {
+  it('t is the volume row instant even when it equals the session start (F4: the row marks the void start)', () => {
     const s = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0)] })
-    expect(s.voids[0]!.t).toBeNull()
+    expect(s.voids[0]!.t).toBe(new Date(T0).toISOString())
   })
 })
 

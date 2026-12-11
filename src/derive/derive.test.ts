@@ -108,7 +108,7 @@ describe('derive', () => {
     expect(ds.settings).toEqual(toDatasetSettings(settings))
     expect(JSON.stringify(ds)).not.toMatch(/guest-1|4318|excluded|otlp/)
     expect(ds).toMatchObject({ schemaVersion: 1, generatedAt: OPTS.generatedAt, demo: true, sessions: [], days: [] })
-    expect(ds.coverage).toEqual({ firstDay: null, lastDay: null, daysWithSessions: 0, daysTotal: 0, flowCoverage: null })
+    expect(ds.coverage).toEqual({ firstDay: null, lastDay: null, daysWithSessions: 0, daysTotal: 0, flowCoverage: null, avgFlowCoverage: null })
     expect(ds.qmaxFit).toBeNull()
     expect(ds.lifetime[M.lifetimeStoolLength]!.v).toBeNull()
     assertHonest(ds)
