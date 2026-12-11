@@ -6,16 +6,36 @@
  * Determinism: the only randomness is makeRng(seed) consumed in a fixed order, and the only
  * clock is the explicit endDate. The same options give byte-identical JSON.
  *
- * Void timestamps: each void's urine rows are stamped at the END of that void's flow
- * (pre-flow delay plus its share of the active time). The real API does not document
- * whether the timestamp marks the start or the end of a void (src/contracts/derived.ts,
- * clarifications; the day-one probe is meant to answer it). This is a deliberate choice of
- * one reading, left as is so the committed demo fixture stays byte-identical; consumers
- * must not treat it as evidence for either reading.
+ * API shape. Every value is invented, but the SHAPE follows the aggregate findings of the
+ * real-account probe (the same findings src/derive/real-shape.ts encodes for unit tests):
+ *  - F1   urine.volume and urine.flow.* appear only on visits without stool (on about 95%
+ *         of them); a combined visit carries colour, osmolality, hydration and
+ *         active-time.pee only.
+ *  - F2   about 18% of flow voids carry urine.flow.avg without urine.flow.max.
+ *  - F3   urine.color.avg is a within-void series strictly inside (startTime, endTime]. The
+ *         demo keeps it bounded (24 to 60 rows a void, a few voids at the real maximum of
+ *         488) so the committed fixtures stay inside their size budget.
+ *  - F4   every other series has one row stamped at startTime: the void rows mark the void
+ *         START. Flow time is about 0.91 of active-time.pee.
+ *  - F5   active-time.pee / poo / total sit on every device session, '0' when that activity
+ *         did not happen; about 13% of device sessions have neither activity.
+ *  - F6   poo.volume / diameter / buoyancy are one class row per visit, while
+ *         numberOfEvacuations is above 1 on about 73% of stool visits.
+ *  - F7   every bathroomHabits field is null on about 29% of stool visits.
+ *  - F8   poo.time-to-first-evacuation agrees with the habits value only about 20% of the time.
+ *  - F9   APP_IMAGE (photo) entries carry a Bristol type and a gut score, no device timing.
+ *  - F10  bss and gut-health.score occasionally repeat inside the visit; the score card's
+ *         Bristol type equals the bss row. user-input.bss and user-input.poo-size never
+ *         appear on the real account, so they are behind the `userInputs` option.
+ *  - F12  user-input.stool-features and user-input.symptoms arrive as empty JSON arrays.
+ *  - counts arrive as strings; timestamps end in Z with 0, 3 or 6 fractional digits;
+ *    created and updated carry 6.
+ * Double voids (two urine.volume rows in one visit) never appear on the real account either;
+ * they are behind the `doubleVoidRate` option, 0 by default.
  */
 import { makeRng } from '../contracts/emission.ts'
 import type { Rng } from '../contracts/emission.ts'
-import type { ThroneMetric, ThroneScores, ThroneSession } from '../contracts/throne.ts'
+import type { ThroneBathroomHabits, ThroneMetric, ThroneScores, ThroneSession } from '../contracts/throne.ts'
 import { THRONE_SERIES as S } from '../contracts/throne.ts'
 import {
   drawBristol,
@@ -27,7 +47,8 @@ import {
 } from './physiology.ts'
 import type { StoolLatent, UrineLatent, VoidRole } from './physiology.ts'
 import { chance, clamp, int, makeSessionId, normal, pick, uniform, weighted } from './rand.ts'
-import { addDays, isoSeconds, localToUtcMs, parseYmd, weekdayOf } from './time.ts'
+import { addDays, isoWire, localToUtcMs, parseYmd, weekdayOf } from './time.ts'
+import type { WireDigits } from './time.ts'
 import { buildInsights } from './insights.ts'
 
 export interface GenerateOptions {
@@ -37,13 +58,37 @@ export interface GenerateOptions {
   endDate: string
   /** IANA zone for the local calendar; default America/New_York. */
   timezone?: string
+  /**
+   * Emit user-input.bss and user-input.poo-size on about 25% of device stool visits, with the
+   * score card's Bristol type following the user entry. The real account never sends these
+   * rows (F10), so this is off by default and in the demo; robustness tests turn it on.
+   */
+  userInputs?: boolean
+  /**
+   * Share of device voids split into two parts (two urine.volume rows in one visit). The real
+   * account has at most one volume row per visit, so this is 0 by default and in the demo.
+   */
+  doubleVoidRate?: number
 }
 
 export const DEFAULT_TIMEZONE = 'America/New_York'
 const USER_ID = 'demo-user'
 const H = 3600
 
-type VisitKind = 'void' | 'stool' | 'combo' | 'app_image' | 'manual_stool' | 'manual_void'
+/** Probability that a pee-only device void carries urine.volume and urine.flow.avg (F1). */
+export const FLOW_CAPTURE_RATE = 0.95
+/** Probability that a captured void also carries urine.flow.max (F2: about 18% lack it). */
+export const FLOW_MAX_RATE = 0.82
+/** Bounds of the demo's per-void colour series (F3, kept small for the fixture size budget). */
+export const DEMO_COLOUR_ROWS = { min: 24, max: 60, median: 32, sd: 7 } as const
+/** The real maximum number of urine.color.avg rows seen on one void (F3). */
+export const MAX_COLOUR_ROWS = 488
+/** How many demo voids carry the real maximum colour density. */
+export const DENSE_COLOUR_VOIDS = 4
+/** Share of device stool visits whose bathroomHabits fields are all null (F7). */
+export const NULL_HABITS_RATE = 0.29
+
+type VisitKind = 'void' | 'stool' | 'combo' | 'neither' | 'app_image' | 'manual_stool' | 'manual_void'
 type DayKind = 'normal' | 'gap' | 'low'
 
 interface DayPlan {
@@ -66,6 +111,8 @@ interface Visit {
   /** Seconds from the start to the first evacuation (stool and combo visits). */
   ttfS?: number
   hydration: number
+  /** Colour rows for this void when it carries the real maximum density. */
+  denseColour?: boolean
 }
 
 interface Rendered {
@@ -73,22 +120,41 @@ interface Rendered {
   dayIndex: number
 }
 
+interface Shape {
+  userInputs: boolean
+  doubleVoidRate: number
+}
+
 export function generateSessions(opts: GenerateOptions): ThroneSession[] {
   const { seed, days, endDate } = opts
   const timezone = opts.timezone ?? DEFAULT_TIMEZONE
   if (!Number.isInteger(days) || days < 1) throw new Error('days must be a positive integer')
   parseYmd(endDate)
+  const doubleVoidRate = opts.doubleVoidRate ?? 0
+  if (!(doubleVoidRate >= 0 && doubleVoidRate <= 1)) throw new Error('doubleVoidRate must be between 0 and 1')
+  const shape: Shape = { userInputs: opts.userInputs === true, doubleVoidRate }
   const r = makeRng(seed)
   const used = new Set<string>()
   const plans = planDays(r, days, endDate)
-  const rendered: Rendered[] = []
 
+  const planned: Array<{ plan: DayPlan; visits: Visit[] }> = []
   for (const plan of plans) {
     if (plan.kind === 'gap') continue
-    const visits = resolveOverlaps(genDay(r, plan))
+    planned.push({ plan, visits: resolveOverlaps(genDay(r, plan, shape)) })
+  }
+
+  // A few device voids carry the real maximum colour density (F3).
+  const urinating = planned.flatMap((x) => x.visits).filter((v) => v.urine !== undefined)
+  for (let k = 0; k < DENSE_COLOUR_VOIDS && urinating.length > 0; k++) {
+    const [v] = urinating.splice(int(r, 0, urinating.length - 1), 1)
+    if (v) v.denseColour = true
+  }
+
+  const rendered: Rendered[] = []
+  for (const { plan, visits } of planned) {
     for (const v of visits) {
       const startMs = localToUtcMs(plan.date, v.sod, timezone)
-      rendered.push({ session: renderVisit(r, v, startMs, used), dayIndex: plan.index })
+      rendered.push({ session: renderVisit(r, v, startMs, used, shape), dayIndex: plan.index })
     }
   }
 
@@ -162,7 +228,7 @@ interface Slot {
   combo: StoolLatent | null
 }
 
-function genDay(r: Rng, plan: DayPlan): Visit[] {
+function genDay(r: Rng, plan: DayPlan, shape: Shape): Visit[] {
   const low = plan.kind === 'low'
   const wake = plan.weekend
     ? clamp(normal(r, 8.5, 0.6), 7.5, 10.5) * H
@@ -191,7 +257,8 @@ function genDay(r: Rng, plan: DayPlan): Visit[] {
   }
   slots.sort((a, b) => a.sod - b.sod)
 
-  // Stools.
+  // Stools. On the real account most stool visits also include a urination, so almost
+  // every stool joins the nearest void slot; stool-only visits are about 2% of sessions.
   const stoolOnly: Visit[] = []
   const nStool = low
     ? weighted(r, [[0, 1], [1, 1]] as const)
@@ -208,9 +275,9 @@ function genDay(r: Rng, plan: DayPlan): Visit[] {
           : normal(r, 19.5 * H, 1.2 * H)
     const sod = Math.round(clamp(raw, wake + 10 * 60, bed - 5 * 60))
     const stool = drawStool(r, drawBristol(r, plan.loose), plan.weekend)
-    const wantCombo = chance(r, 0.4)
+    const wantCombo = chance(r, 0.88)
     const nearest = nearestFreeSlot(slots, sod)
-    if (wantCombo && nearest && Math.abs(nearest.sod - sod) < 2 * H) {
+    if (wantCombo && nearest && Math.abs(nearest.sod - sod) < 3 * H) {
       nearest.combo = stool
     } else {
       stoolOnly.push({
@@ -230,13 +297,16 @@ function genDay(r: Rng, plan: DayPlan): Visit[] {
   for (const s of slots) {
     const intervalH: number = prevSod === null ? 8.5 : (s.sod - prevSod) / H
     prevSod = s.sod
+    // F1: a visit with stool never carries volume or flow; F2: some flow voids lack the peak
+    const flowCaptured = s.combo === null && chance(r, FLOW_CAPTURE_RATE)
     const urine = drawUrine(r, {
       hydration: plan.hydration,
       role: s.role,
       sinceWakeH: Math.max(0, (s.sod - wake) / H),
       intervalH,
-      standing: s.combo === null && chance(r, 0.55),
-      doubleVoid: chance(r, 0.03),
+      flowCaptured,
+      maxReported: flowCaptured && chance(r, FLOW_MAX_RATE),
+      doubleVoid: shape.doubleVoidRate > 0 && s.combo === null && chance(r, shape.doubleVoidRate),
     })
     if (s.combo) {
       const tail = Math.round(uniform(r, 8, 25))
@@ -263,18 +333,33 @@ function genDay(r: Rng, plan: DayPlan): Visit[] {
   }
   visits.push(...stoolOnly)
 
+  // Device visits with neither activity (F5, F11): about 13% of device sessions.
+  if (!low) {
+    const nNeither = weighted(r, [[0, 30], [1, 40], [2, 25], [3, 5]] as const)
+    for (let k = 0; k < nNeither; k++) {
+      visits.push({
+        kind: 'neither',
+        sod: Math.round(uniform(r, wake + 0.3 * H, bed - 0.2 * H)),
+        durationS: int(r, 8, 90),
+        hydration: plan.hydration,
+      })
+    }
+  }
+
   // Entries logged without the device.
   for (const extra of plan.extras) {
     const sod = Math.round(uniform(r, wake + 2 * H, bed - H))
     if (extra === 'manual_void') {
-      visits.push({ kind: 'manual_void', sod, durationS: 30, hydration: plan.hydration })
+      // F9: a record the device did not produce has no device timing: endTime equals
+      // startTime, so it adds nothing to the day's time on the toilet
+      visits.push({ kind: 'manual_void', sod, durationS: 0, hydration: plan.hydration })
     } else {
       const stool = drawStool(r, drawBristol(r, false), plan.weekend)
       visits.push({
         kind: extra,
         sod,
         stool,
-        durationS: extra === 'app_image' ? 20 : 30,
+        durationS: 0,
         hydration: plan.hydration,
       })
     }
@@ -305,17 +390,82 @@ function resolveOverlaps(visits: Visit[]): Visit[] {
 // ---------------------------------------------------------------------------------------
 // Rendering a visit into the wire format
 
-function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): ThroneSession {
+/** The habits object with every field null (F7). */
+function nullHabits(): ThroneBathroomHabits {
+  return {
+    activeEvacuationTimeS: null,
+    numberOfEvacuations: null,
+    score: null,
+    timeToFirstEvacuationS: null,
+    totalSessionTimeS: null,
+    totalTpWads: null,
+    wrapUpTimeS: null,
+  }
+}
+
+/** A wire timestamp for a whole-millisecond instant: 0 digits on a whole second, else 3 or 6. */
+function rowTime(r: Rng, ms: number): string {
+  if (ms % 1000 === 0) return isoWire(ms, 0)
+  return chance(r, 0.5) ? isoWire(ms, 3) : isoWire(ms, 6, int(r, 0, 999))
+}
+
+function hexByte(x: number): string {
+  return clamp(Math.round(x), 0, 255).toString(16).padStart(2, '0')
+}
+
+/**
+ * A within-void colour series (F3): `n` '#rrggbb' rows in time order, strictly after
+ * `afterMs` and at or before `untilMs`, spread over [fromMs, toMs], drifting slightly around
+ * `hex` with a little per-row noise.
+ */
+function colourSeries(
+  r: Rng,
+  afterMs: number,
+  untilMs: number,
+  fromMs: number,
+  toMs: number,
+  n: number,
+  hex: string,
+): ThroneMetric[] {
+  const base = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16))
+  const drift = uniform(r, -6, 6)
+  const out: ThroneMetric[] = []
+  let prev = afterMs
+  const lo = Math.max(fromMs, afterMs + 1)
+  const hi = Math.max(lo, Math.min(toMs, untilMs))
+  for (let k = 0; k < n; k++) {
+    const target = Math.floor(lo + ((hi - lo) * (k + 1)) / (n + 1))
+    // strictly increasing, strictly after the start, never after the end
+    const ms = Math.min(untilMs, Math.max(prev + 1, target))
+    prev = ms
+    const w = n === 1 ? 0 : k / (n - 1) - 0.5
+    const value = `#${base.map((c) => hexByte(c + drift * w + int(r, -2, 2))).join('')}`
+    out.push({ series: S.urineColor, timestamp: rowTime(r, ms), value })
+  }
+  return out
+}
+
+function renderVisit(r: Rng, v: Visit, wholeStartMs: number, used: Set<string>, shape: Shape): ThroneSession {
   const id = makeSessionId(r, used)
+  // Fractional seconds as the real API writes them: some starts on a whole second (no
+  // fraction), others with 3 or 6 digits. endTime keeps the same fraction.
+  const digits = weighted<WireDigits>(r, [[0, 30], [3, 30], [6, 40]])
+  const startMs = digits === 0 ? wholeStartMs : wholeStartMs + int(r, 1, 999)
+  const startMicros = digits === 6 ? int(r, 0, 999) : 0
   const endMs = startMs + v.durationS * 1000
-  const device = v.kind === 'void' || v.kind === 'stool' || v.kind === 'combo'
+  const startTime = isoWire(startMs, digits, startMicros)
+  const endTime = isoWire(endMs, digits, startMicros)
+  const device = v.kind === 'void' || v.kind === 'stool' || v.kind === 'combo' || v.kind === 'neither'
   const hasUrination = v.urine !== undefined || v.kind === 'manual_void'
   const hasStool = v.stool !== undefined
   const metrics: ThroneMetric[] = []
-  const at = (offsetS: number): string =>
-    isoSeconds(startMs + clamp(Math.round(offsetS), 0, v.durationS) * 1000)
-  const add = (series: string, offsetS: number, value: string): void => {
-    metrics.push({ series, timestamp: at(offsetS), value })
+  /** a row at the session start (F4: every series but colour is stamped there) */
+  const add = (series: string, value: string): void => {
+    metrics.push({ series, timestamp: startTime, value })
+  }
+  /** a row at a later instant strictly inside (start, end] */
+  const addAt = (series: string, ms: number, value: string): void => {
+    metrics.push({ series, timestamp: rowTime(r, ms), value })
   }
 
   let peeMicros = 0
@@ -328,26 +478,44 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
   let habitsObj: ThroneSession['bathroomHabits']
   let gutScore: number | null = null
   let habitsScoreValue: number | null = null
+  let habitsTtf: number | null = null
+  const colour: ThroneMetric[] = []
 
   const u = v.urine
   if (u) {
+    // part k starts after the pre-flow delay, the earlier parts and the pauses between them
     const sumT = u.parts.reduce((s, p) => s + p.flowTimeS, 0)
-    const offsets: number[] = []
+    const windows: Array<[number, number]> = []
     let cursor = u.preS
     for (const p of u.parts) {
-      cursor += (u.activeS * p.flowTimeS) / sumT
-      offsets.push(Math.round(cursor))
-      cursor += u.pauseS
+      const len = (u.activeS * p.flowTimeS) / sumT
+      windows.push([cursor, cursor + len])
+      cursor += len + u.pauseS
     }
-    u.parts.forEach((p, i) => add(S.urineVolume, offsets[i]!, fmt(p.volumeMl, 1)))
-    if (u.standing) {
-      u.parts.forEach((p, i) => add(S.urineFlowAvg, offsets[i]!, fmt(p.qavg, 2)))
-      u.parts.forEach((p, i) => add(S.urineFlowMax, offsets[i]!, fmt(p.qmax, 2)))
+    // F4: the first part's rows sit at startTime; a second part (doubleVoidRate only) at its own start
+    const partRow = (k: number, series: string, value: string): void => {
+      if (k === 0) add(series, value)
+      else addAt(series, startMs + Math.round(windows[k]![0] * 1000), value)
     }
-    u.parts.forEach((p, i) => add(S.urineOsmolality, offsets[i]!, String(p.osmolality)))
-    u.parts.forEach((p, i) => add(S.urineColor, offsets[i]!, p.color))
+    // F1: a visit with stool carries no volume and no flow; a pee-only visit always has its
+    // volume and, on about 95% of them, the flow rows
+    if (!v.stool) u.parts.forEach((p, k) => partRow(k, S.urineVolume, fmt(p.volumeMl, 1)))
+    if (u.flowCaptured) {
+      u.parts.forEach((p, k) => partRow(k, S.urineFlowAvg, fmt(p.qavg, 2)))
+      if (u.maxReported) u.parts.forEach((p, k) => partRow(k, S.urineFlowMax, fmt(p.qmax, 2)))
+    }
+    u.parts.forEach((p, k) => partRow(k, S.urineOsmolality, String(p.osmolality)))
+    // F3: a colour series inside each part's flow window
+    u.parts.forEach((p, k) => {
+      const n = v.denseColour
+        ? MAX_COLOUR_ROWS
+        : Math.round(clamp(normal(r, DEMO_COLOUR_ROWS.median, DEMO_COLOUR_ROWS.sd), DEMO_COLOUR_ROWS.min, DEMO_COLOUR_ROWS.max))
+      const [from, to] = windows[k]!
+      // a later part's rows start after that part's own volume row
+      const after = k === 0 ? startMs : startMs + Math.round(from * 1000)
+      colour.push(...colourSeries(r, after, endMs, startMs + Math.round(from * 1000), startMs + Math.round(to * 1000), n, p.color))
+    })
     peeMicros = Math.round(u.activeS * 1e6)
-    add(S.activeTimePee, offsets[offsets.length - 1]!, String(peeMicros))
     const totalV = u.parts.reduce((s, p) => s + p.volumeMl, 0)
     meanOsm = u.parts.reduce((s, p) => s + p.osmolality * p.volumeMl, 0) / totalV
     meanQavg = u.parts.reduce((s, p) => s + p.qavg, 0) / u.parts.length
@@ -360,22 +528,42 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
     const evacEnd = ttf + st.activeEvacS
     const total = v.durationS
     pooMicros = st.activeEvacS * 1_000_000
-    add(S.pooTimeToFirst, ttf, String(st.timeToFirstS))
-    add(S.bss, evacEnd, String(st.bss))
-    add(S.pooBuoyancy, evacEnd, st.buoyancy)
-    add(S.pooDiameter, evacEnd, st.diameter)
-    add(S.pooVolume, evacEnd, st.volume)
-    add(S.activeTimePoo, evacEnd, String(pooMicros))
-    if (chance(r, 0.25)) {
-      userBss = randomUserBss(r, st.bss)
-      add(S.userBss, total, String(userBss))
-      if (chance(r, 0.5)) add(S.userPooSize, total, st.volume)
+    const nullHabitsVisit = chance(r, NULL_HABITS_RATE)
+    // F8: the poo series agrees with the habits value only about 20% of the time
+    if (!nullHabitsVisit) {
+      const pooTtf = chance(r, 0.2)
+        ? ttf
+        : st.timeToFirstS !== ttf
+          ? st.timeToFirstS
+          : round(ttf * uniform(r, 0.5, 0.9), 1)
+      add(S.pooTimeToFirst, String(pooTtf))
     }
-    habitsScoreValue = habitsScore(total, st.bss)
-    if (chance(r, 0.1)) habitsScoreValue = null
-    const hasObject = !chance(r, 0.04)
-    const wrapUp = total - evacEnd
-    if (hasObject) {
+    add(S.bss, String(st.bss))
+    add(S.pooBuoyancy, st.buoyancy)
+    add(S.pooDiameter, st.diameter)
+    add(S.pooVolume, st.volume)
+    if (shape.userInputs && chance(r, 0.25)) {
+      userBss = randomUserBss(r, st.bss)
+      add(S.userBss, String(userBss))
+      if (chance(r, 0.5)) add(S.userPooSize, st.volume)
+    }
+    // F12: the free-text inputs arrive as empty JSON arrays
+    if (chance(r, 0.08)) {
+      add(S.userStoolFeatures, '[]')
+      add(S.userSymptoms, '[]')
+    }
+    gutScore = chance(r, 0.88)
+      ? Math.round(clamp(88 - 5 * Math.abs(st.bss - 3.7) + normal(r, 0, 5), 20, 98))
+      : null
+    if (gutScore !== null) add(S.gutHealthScore, String(gutScore))
+    if (nullHabitsVisit) {
+      // F7: every habits field null, and no bathroom-habits.* series
+      habitsObj = nullHabits()
+    } else {
+      habitsScoreValue = habitsScore(total, st.bss)
+      if (chance(r, 0.1)) habitsScoreValue = null
+      const wrapUp = total - evacEnd
+      habitsTtf = ttf
       habitsObj = {
         activeEvacuationTimeS: st.activeEvacS,
         numberOfEvacuations: String(st.evacuations),
@@ -385,33 +573,44 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
         totalTpWads: String(st.tpWads),
         wrapUpTimeS: wrapUp,
       }
+      add(S.habitsTotalSessionTime, String(total))
+      add(S.habitsTimeToFirst, String(ttf))
+      add(S.habitsEvacuations, String(st.evacuations))
+      add(S.habitsActiveEvacuation, String(st.activeEvacS))
+      add(S.habitsWrapUp, String(wrapUp))
+      add(S.habitsTpWads, String(st.tpWads))
+      if (habitsScoreValue !== null) add(S.habitsScore, String(habitsScoreValue))
     }
-    add(S.habitsTotalSessionTime, total, String(total))
-    add(S.habitsTimeToFirst, total, String(ttf))
-    add(S.habitsEvacuations, total, String(st.evacuations))
-    add(S.habitsActiveEvacuation, total, String(st.activeEvacS))
-    add(S.habitsWrapUp, total, String(wrapUp))
-    add(S.habitsTpWads, total, String(st.tpWads))
-    if (habitsScoreValue !== null) add(S.habitsScore, total, String(habitsScoreValue))
-    gutScore = chance(r, 0.88)
-      ? Math.round(clamp(88 - 5 * Math.abs(st.bss - 3.7) + normal(r, 0, 5), 20, 98))
-      : null
-    if (gutScore !== null) add(S.gutHealthScore, total, String(gutScore))
+    // F10: on a few visits bss and gut-health.score repeat strictly inside the visit
+    if (chance(r, 0.06)) {
+      const inside = startMs + Math.round(clamp(evacEnd, 1, total) * 1000)
+      addAt(S.bss, inside, String(st.bss))
+      if (gutScore !== null) addAt(S.gutHealthScore, inside, String(gutScore))
+    }
   } else if (st && v.kind === 'app_image') {
-    add(S.bss, 5, String(st.bss))
+    // F9: a photo entry carries a Bristol type and a gut score, no device timing
+    add(S.bss, String(st.bss))
+    gutScore = Math.round(clamp(88 - 5 * Math.abs(st.bss - 3.7) + normal(r, 0, 5), 20, 98))
+    add(S.gutHealthScore, String(gutScore))
   } else if (st && v.kind === 'manual_stool') {
-    userBss = st.bss
-    add(S.userBss, 5, String(st.bss))
+    if (shape.userInputs) {
+      userBss = st.bss
+      add(S.userBss, String(st.bss))
+    } else {
+      add(S.bss, String(st.bss))
+    }
   }
 
   if (device) {
-    if (u || st) add(S.activeTimeTotal, v.durationS, String(peeMicros + pooMicros))
-    if (hydrationScore !== null && chance(r, 0.9)) {
-      add(S.hydration, v.durationS, hydrationScore.toFixed(1))
-    } else {
-      hydrationScore = null
-    }
+    // F5: the three activity rows on every device session, '0' for an activity that did not happen
+    add(S.activeTimePee, String(peeMicros))
+    add(S.activeTimePoo, String(pooMicros))
+    add(S.activeTimeTotal, String(peeMicros + pooMicros))
+    if (hydrationScore !== null) add(S.hydration, hydrationScore.toFixed(1))
+    // F7: a visit without stool data sends the habits object with every field null
+    if (habitsObj === undefined) habitsObj = nullHabits()
   }
+  metrics.push(...colour)
 
   // Scores: present on most device sessions, null or absent on some.
   if (device && !chance(r, 0.04)) {
@@ -420,6 +619,7 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
       else if (chance(r, 0.5)) scores[key] = null
     }
     if (st) {
+      // F10: the score card's Bristol type is the bss row (or the user entry, userInputs only)
       scores.bristolStoolScale = userBss ?? st.bss
       put('bathroomHabitsScore', habitsScoreValue)
       put('gutHealthScore', gutScore)
@@ -427,6 +627,7 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
     if (u) put('hydrationScore', hydrationScore)
   } else if (!device && st) {
     scores.bristolStoolScale = st.bss
+    if (v.kind === 'app_image' && gutScore !== null) scores.gutHealthScore = gutScore
   }
 
   const insights = device
@@ -434,16 +635,17 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
         durationS: v.durationS,
         // the insight states the visit's own values, so it gets the ones the session
         // reports: the chosen Bristol type (user entry over device estimate) and the
-        // visit-level time to first evacuation
+        // visit-level time to first evacuation from the habits values
         bss: st ? (userBss ?? st.bss) : null,
         meanOsm: u ? meanOsm : null,
-        meanQavg: u && u.standing ? meanQavg : null,
-        timeToFirstS: v.ttfS !== undefined && st ? v.ttfS : null,
+        meanQavg: u && u.flowCaptured ? meanQavg : null,
+        timeToFirstS: st ? habitsTtf : null,
         hasGutScore: gutScore !== null,
         hasHydrationScore: hydrationScore !== null,
       })
     : undefined
 
+  // created and updated always carry 6 fractional digits
   const created =
     v.kind === 'app_image'
       ? endMs + int(r, 60, 600) * 1000
@@ -455,10 +657,10 @@ function renderVisit(r: Rng, v: Visit, startMs: number, used: Set<string>): Thro
   const session: ThroneSession = {
     id,
     userId: USER_ID,
-    startTime: isoSeconds(startMs),
-    endTime: isoSeconds(endMs),
-    created: isoSeconds(created),
-    updated: isoSeconds(updated),
+    startTime,
+    endTime,
+    created: isoWire(created, 6, int(r, 0, 999)),
+    updated: isoWire(updated, 6, int(r, 0, 999)),
     status: 'DONE',
     type: device ? 'THRONE_DEVICE' : v.kind === 'app_image' ? 'APP_IMAGE' : 'MANUAL',
     hasStool,
@@ -504,8 +706,7 @@ function applyLateUpdates(
     chosen.push(...pool.splice(int(r, 0, pool.length - 1), 1))
   }
   chosen.forEach((x, k) => {
-    const when = localToUtcMs(lateDay.date, 20 * H + k * 7 * 60, timezone)
-    x.session.updated = isoSeconds(when)
+    const when = localToUtcMs(lateDay.date, 20 * H + k * 7 * 60, timezone) + int(r, 0, 999)
+    x.session.updated = isoWire(when, 6, int(r, 0, 999))
   })
 }
-

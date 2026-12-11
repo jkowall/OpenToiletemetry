@@ -13,6 +13,10 @@ import {
   WELLNESS_NOTE,
 } from './tools.ts'
 import { makeDataset } from './fixture.ts'
+import { derive } from '../derive/index.ts'
+import { realPeeOnly, realStoolOnly } from '../derive/real-shape.ts'
+import { M } from '../contracts/metric-ids.ts'
+import { UTC_SETTINGS } from '../derive/testing.ts'
 import { NON_AFFILIATION, WELLNESS_NOTE as LEGAL_WELLNESS_NOTE } from '../contracts/legal.ts'
 
 const ds = makeDataset()
@@ -189,6 +193,30 @@ describe('get_session', () => {
     expect(r.session.stool.bristol).toMatchObject({ v: 4, kind: 'measured' })
     expect(r.session.rawSeriesNames).toEqual(['urine.volume'])
     expect(r.session.rawSeries).toBeUndefined()
+  })
+  it('exposes avgFlowAvailable beside flowAvailable (F2: an average without a peak is still usable)', () => {
+    const s = structuredClone(ds)
+    Object.assign(s.sessions[0]!.voids[0]!, { qMaxMlS: null, flowAvailable: false, avgFlowAvailable: true })
+    const v = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([v.flowAvailable, v.avgFlowAvailable]).toEqual([false, true])
+    const both = (getSession(ds, { id: ds.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([both.flowAvailable, both.avgFlowAvailable]).toEqual([true, true])
+  })
+  it('derives avgFlowAvailable for a file written before the field existed, never contradicting flowAvailable', () => {
+    const s = structuredClone(ds)
+    const pair = s.sessions[0]!.voids[0]! as Partial<typeof ds.sessions[0]['voids'][0]>
+    delete pair.avgFlowAvailable
+    const v = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([v.flowAvailable, v.avgFlowAvailable]).toEqual([true, true])
+    Object.assign(pair, { qMaxMlS: null, flowAvailable: false })
+    const avgOnly = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([avgOnly.flowAvailable, avgOnly.avgFlowAvailable]).toEqual([false, true])
+    Object.assign(pair, { qAvgMlS: null })
+    const none = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect(none.avgFlowAvailable).toBe(false)
+    // an explicit flag is kept as supplied
+    Object.assign(pair, { qAvgMlS: 9, avgFlowAvailable: false })
+    expect((getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0].avgFlowAvailable).toBe(false)
   })
   it('a modeled value with no band still states kind and null band; null values keep reason', () => {
     const s = structuredClone(ds)
@@ -453,5 +481,58 @@ describe('round 2: aggregates, ordinal metrics, null durations and scores', () =
     expect(scores.bathroomHabitsScore).toMatchObject({ v: 3, kind: 'measured' })
     expect(scores.hydrationScore).toMatchObject({ v: 250 })
     expect(JSON.stringify(scores)).not.toContain('125')
+  })
+})
+
+describe('real-shaped sessions (F5, F12)', () => {
+  const real = derive(
+    [
+      realPeeOnly({ id: 'real-pee-1', startMs: Date.parse('2026-12-01T08:00:00Z'), userInputs: 'empty' }),
+      realStoolOnly({ id: 'real-stool-1', startMs: Date.parse('2026-12-01T09:00:00Z'), userInputs: 'empty' }),
+      realStoolOnly({ id: 'real-stool-2', startMs: Date.parse('2026-12-01T10:00:00Z'), userInputs: ['bloating'] }),
+    ],
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T00:00:00Z', demo: true },
+  )
+
+  it('an empty JSON array user input is not counted as withheld text', () => {
+    const s = (getSession(real, { id: 'real-stool-1' }) as Obj).session
+    expect(s.untrustedTextWithheld).toMatchObject({ userFeatures: 0, userSymptoms: 0 })
+    const entered = (getSession(real, { id: 'real-stool-2' }) as Obj).session
+    expect(entered.untrustedTextWithheld).toMatchObject({ userFeatures: 1, userSymptoms: 0 })
+  })
+
+  it('a pee-only visit with a zero active-time.poo row has no stool record', () => {
+    const s = (getSession(real, { id: 'real-pee-1' }) as Obj).session
+    expect(s.stool).toBeNull()
+    expect(s.stoolSession).toBe(false)
+    expect(s.voids).toHaveLength(1)
+    expect(s.untrustedTextWithheld).toMatchObject({ userFeatures: 0, userSymptoms: 0 })
+  })
+
+  it('a timing-only stool record (hasStool false, active-time.poo > 0) never reports a measured stool active time', () => {
+    const pee = realPeeOnly({ id: 'real-pee-timing', startMs: Date.parse('2026-12-01T11:00:00Z'), userInputs: 'empty' })
+    pee.metrics = (pee.metrics ?? []).map((m) => (m.series === 'active-time.poo' ? { ...m, value: '30000000' } : m))
+    expect(pee.hasStool).toBe(false)
+    const ds2 = derive([pee], UTC_SETTINGS, { generatedAt: '2026-12-09T00:00:00Z', demo: true })
+    const derived = ds2.sessions[0]!
+    // derive keeps the record (positive timing) and withholds the metric (W1)
+    expect(derived.stool!.activeS).toBe(30)
+    expect(derived.metrics[M.stoolActiveTime]).toMatchObject({ v: null, reason: 'no stool in this session' })
+    const s = (getSession(ds2, { id: 'real-pee-timing' }) as Obj).session
+    expect(s.stoolSession).toBe(false)
+    expect(s.stool.note).toMatch(/not a stool session/)
+    // the registry's null and reason, not the raw 30 s from active-time.poo
+    expect(s.stool.activeS).toMatchObject({ v: null, reason: 'no stool in this session' })
+    expect(JSON.stringify(s.stool)).not.toMatch(/"v":30\b/)
+    const summary = (getSessions(ds2, {}) as Obj).sessions[0]
+    expect(summary.kinds).toMatchObject({ hasStool: false, stoolSession: false })
+  })
+
+  it('a real stool visit is a stool session and keeps its measured stool active time', () => {
+    const s = (getSession(real, { id: 'real-stool-1' }) as Obj).session
+    expect(s.stoolSession).toBe(true)
+    expect(s.stool.note).toBeUndefined()
+    expect(s.stool.activeS).toMatchObject({ v: 130, kind: 'measured' })
   })
 })

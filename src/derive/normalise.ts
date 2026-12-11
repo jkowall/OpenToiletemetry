@@ -4,11 +4,13 @@
  * See docs/METRIC_SPEC.md, "Normalisation".
  */
 import type {
+  ColorSample,
   DerivedSession,
   MetricValue,
   StoolRecord,
   VoidRecord,
 } from '../contracts/derived.ts'
+import { MAX_COLOR_SAMPLES, decimateEvenly } from '../contracts/derived.ts'
 import type { Settings } from '../contracts/settings.ts'
 import {
   THRONE_SERIES as S,
@@ -16,8 +18,9 @@ import {
   type ThroneScores,
   type ThroneSession,
 } from '../contracts/throne.ts'
+import { hexToLab, summariseLab, type Lab } from './color.ts'
 import { SESSION_METRICS } from './metrics/session.ts'
-import type { SessionFacts, SessionInput, VoidFacts, VoidInput } from './metrics/types.ts'
+import { VOLUME_NOT_REPORTED_WITH_STOOL, type SessionFacts, type SessionInput, type VoidFacts, type VoidInput } from './metrics/types.ts'
 import { VOID_METRICS } from './metrics/void.ts'
 import {
   asBristol,
@@ -244,22 +247,58 @@ function bristolSource(chosen: Fact<number>): StoolRecord['bristolSource'] {
   return 'score'
 }
 
-const STOOL_SERIES: readonly string[] = [
-  S.bss,
-  S.userBss,
-  S.pooTimeToFirst,
-  S.pooBuoyancy,
-  S.pooDiameter,
-  S.pooVolume,
-  S.userPooSize,
-  S.userStoolFeatures,
-  S.userSymptoms,
+/**
+ * Stool timing and count series. A row of one of these is evidence of a stool only when
+ * its parsed value is above 0: the API sends active-time.poo = '0' on nearly every device
+ * visit, stool or not (real-account probe, F5).
+ */
+const STOOL_TIMING_SERIES: readonly string[] = [
   S.activeTimePoo,
+  S.pooTimeToFirst,
   S.habitsTimeToFirst,
   S.habitsEvacuations,
   S.habitsActiveEvacuation,
   S.habitsWrapUp,
 ]
+
+/** The bathroomHabits fields that are stool timing or counts, with their parse rule. */
+const STOOL_TIMING_HABITS: ReadonlyArray<readonly [string, (raw: unknown) => number | null]> = [
+  ['timeToFirstEvacuationS', habitSeconds],
+  ['activeEvacuationTimeS', habitSeconds],
+  ['wrapUpTimeS', habitSeconds],
+  ['numberOfEvacuations', habitCount],
+]
+
+/** The user's own stool entries (text rule); evidence only when they hold an entry. */
+const STOOL_TEXT_SERIES: readonly string[] = [S.userStoolFeatures, S.userSymptoms, S.userPooSize]
+
+/** A parsed number above 0: the only timing or count value that is evidence of an activity. */
+function isPositive(f: Fact<number>): boolean {
+  return f.value !== null && f.value > 0
+}
+
+/** Some row of a numeric series parses to a value above 0. */
+function anyPositiveRow(table: SeriesTable, series: string): boolean {
+  return table.rows(series).some((r) => isPositive(numericFact(series, r.value)))
+}
+
+/**
+ * Positive evidence of urination in a session's rows (VOID CONSTRUCTION): a documented
+ * urine.* row whose value passes its parse rule (a valid colour, or a number above 0), or
+ * an active-time.pee row above 0. A zero, empty or invalid row is not evidence: the API
+ * sends active-time.pee = '0' on stool-only visits and on visits with neither activity
+ * (F5, F11). Unknown urine.* series have no parse rule and are not evidence.
+ */
+function hasUrineEvidence(table: SeriesTable): boolean {
+  for (const [series, rows] of table.bySeries) {
+    if (series === S.urineColor) {
+      if (rows.some((r) => normaliseHex(r.value) !== null)) return true
+    } else if (series.startsWith('urine.') || series === S.activeTimePee) {
+      if (rows.some((r) => isPositive(numericFact(series, r.value)))) return true
+    }
+  }
+  return false
+}
 
 /** One void as built from the rows: its record, its facts and its instant at full precision. */
 interface BuiltVoid {
@@ -269,26 +308,145 @@ interface BuiltVoid {
   at: Instant
 }
 
-/** Per-void series matched one-to-one by rank with the urine.volume rows. */
+/**
+ * Per-void series matched one-to-one by rank with the urine.volume rows. urine.color.avg
+ * is NOT one of them: it is a within-void series of samples (F3), assigned to voids by
+ * time window (voidColours).
+ */
 const PER_VOID = {
   qAvgMlS: S.urineFlowAvg,
   qMaxMlS: S.urineFlowMax,
   activeS: S.activeTimePee,
   osmolality: S.urineOsmolality,
-  colorHex: S.urineColor,
 } as const
+
+/** The colour facts of one void. */
+interface VoidColour {
+  hex: Fact<string>
+  lab: Fact<Lab>
+  /** the valid samples the summary was taken from, in (timestamp, index) order */
+  samples: { at: Instant; hex: string }[]
+}
+
+function colourMissing(reason: string, isAbsent = false): VoidColour {
+  return isAbsent
+    ? { hex: absent(reason), lab: absent(reason), samples: [] }
+    : { hex: missing(reason), lab: missing(reason), samples: [] }
+}
+
+/**
+ * VoidRecord.colorSamples (O5): the valid samples with a usable instant, as seconds from
+ * the void's instant (millisecond precision), spread evenly down to MAX_COLOR_SAMPLES.
+ */
+function colourSamplesFrom(samples: readonly { at: Instant; hex: string }[], voidAt: Instant): ColorSample[] {
+  if (!Number.isFinite(voidAt.ms)) return []
+  const timed = samples
+    .filter((x) => Number.isFinite(x.at.ms))
+    .map((x) => ({ offsetS: Math.round(x.at.ms - voidAt.ms) / 1000, hex: x.hex }))
+  return decimateEvenly(timed, MAX_COLOR_SAMPLES)
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
+/**
+ * Summarise the colour samples of one void: every row is parsed with normaliseHex and the
+ * invalid ones are skipped. The void colour (hex) is the medoid, the sample nearest the
+ * per-channel CIELAB median, so it is a colour the device reported; `lab` is the median
+ * itself. Null only when no sample is valid. `windowNote` says how many rows fell outside
+ * the void window, for the provenance ('' when none did).
+ */
+function summariseColour(rows: readonly Row[], windowNote: string): VoidColour {
+  const series = S.urineColor
+  const valid: { hex: string; lab: Lab; at: Instant }[] = []
+  for (const r of rows) {
+    const hex = normaliseHex(r.value)
+    const lab = hex === null ? null : hexToLab(hex)
+    if (hex !== null && lab !== null) valid.push({ hex, lab, at: r.at })
+  }
+  const summary = summariseLab(valid.map((v) => v.lab))
+  if (summary === null) return colourMissing(`${series}: 0 valid of ${plural(rows.length, 'sample')}`)
+  const counts =
+    valid.length === rows.length ? plural(rows.length, 'sample') : `${valid.length} valid of ${plural(rows.length, 'sample')}`
+  const window = windowNote === '' ? '' : `; ${windowNote}`
+  return {
+    hex: fact(valid[summary.medoid]!.hex, `${series} (medoid of ${counts}${window})`),
+    lab: fact(summary.median, `${series} (CIELAB median of ${counts}${window})`),
+    samples: valid.map((v) => ({ at: v.at, hex: v.hex })),
+  }
+}
+
+/**
+ * Assign the urine.color.avg samples to the voids by TIME WINDOW, never by rank
+ * (VOID CONSTRUCTION). Rows are in (timestamp, index) order.
+ *  - one void: every row in (start, end]. When none falls inside, every row is used and
+ *    the count is recorded in the provenance.
+ *  - several voids: void k takes the rows in [at_k, at_{k+1}) of the urine.volume
+ *    instants; the last window runs to the end, inclusive. Rows outside every window are
+ *    ignored. When a volume instant is unparseable or two are equal, the rows cannot be
+ *    split and the colour is null on every void.
+ * An unusable end leaves the last window open.
+ */
+function voidColours(
+  table: SeriesTable,
+  count: number,
+  volumeRows: readonly Row[],
+  start: Instant,
+  end: Instant | null,
+): VoidColour[] {
+  const series = S.urineColor
+  const rows = table.rows(series)
+  if (rows.length === 0) return Array.from({ length: count }, () => colourMissing(`${series} not present`, true))
+  const beforeEnd = (r: Row) => end === null || compareInstants(r.at, end) <= 0
+
+  if (count === 1) {
+    const inside = rows.filter((r) => Number.isFinite(r.at.ms) && compareInstants(r.at, start) > 0 && beforeEnd(r))
+    if (inside.length === 0) return [summariseColour(rows, `none inside the visit window, so the ${plural(rows.length, 'row')} outside it ${rows.length === 1 ? 'was' : 'were'} used`)]
+    const out = rows.length - inside.length
+    return [summariseColour(inside, out === 0 ? '' : `${plural(out, 'row')} outside the visit window ignored`)]
+  }
+
+  const instants = volumeRows.map((r) => r.at)
+  const splittable =
+    instants.every((at) => Number.isFinite(at.ms)) &&
+    instants.every((at, k) => k === 0 || compareInstants(instants[k - 1]!, at) < 0)
+  if (!splittable) {
+    return Array.from({ length: count }, () =>
+      colourMissing(`${series} rows cannot be split between voids (the urine.volume instants are missing or equal)`),
+    )
+  }
+  const windows: Row[][] = instants.map(() => [])
+  let outside = 0
+  for (const r of rows) {
+    let k = -1
+    if (Number.isFinite(r.at.ms) && beforeEnd(r)) {
+      for (let j = instants.length - 1; j >= 0; j--) {
+        if (compareInstants(r.at, instants[j]!) >= 0) {
+          k = j
+          break
+        }
+      }
+    }
+    if (k < 0) outside++
+    else windows[k]!.push(r)
+  }
+  const note = outside === 0 ? '' : `${plural(outside, 'row')} outside every void window ignored`
+  return windows.map((w) =>
+    w.length === 0 ? colourMissing(`no ${series} rows in this void window`) : summariseColour(w, note),
+  )
+}
 
 function buildVoidFacts(
   table: SeriesTable,
   sessionId: string,
   start: Instant,
+  end: Instant | null,
   hasUrination: boolean,
+  hasStool: boolean,
 ): BuiltVoid[] {
   const volumeRows = table.rows(S.urineVolume)
-  const anyUrine = [...table.bySeries.keys()].some(
-    (s) => s.startsWith('urine.') || s === S.activeTimePee,
-  )
-  const count = volumeRows.length > 0 ? volumeRows.length : hasUrination || anyUrine ? 1 : 0
+  const count = volumeRows.length > 0 ? volumeRows.length : hasUrination || hasUrineEvidence(table) ? 1 : 0
   if (count === 0) return []
 
   const matchedRow = (series: string, k: number): Row | Fact<never> => {
@@ -304,12 +462,7 @@ function buildVoidFacts(
     const r = matchedRow(series, k)
     return isRow(r) ? numericFact(series, r.value) : r
   }
-  const colour = (series: string, k: number): Fact<string> => {
-    const r = matchedRow(series, k)
-    if (!isRow(r)) return r
-    const v = normaliseHex(r.value)
-    return v === null ? missing(`${series} value is not valid`) : fact(v, series)
-  }
+  const colours = voidColours(table, count, volumeRows, start, end)
 
   const out: BuiltVoid[] = []
   for (let k = 0; k < count; k++) {
@@ -318,12 +471,17 @@ function buildVoidFacts(
     let t: string | null = null
     let at = start
     if (volRow === undefined) {
-      volume = missing(`${S.urineVolume} not present`)
+      // F1: the device reports volume and flow only on pee-only visits, never when the
+      // visit also has stool, so a combined visit's void says so instead of looking broken
+      volume = missing(hasStool ? VOLUME_NOT_REPORTED_WITH_STOOL : `${S.urineVolume} not present`)
     } else {
       volume = numericFact(S.urineVolume, volRow.value)
-      // "differs from the session start" is decided at full wire precision; the emitted
-      // string keeps the fixed millisecond form every other timestamp in the dataset has
-      if (Number.isFinite(volRow.at.ms) && compareInstants(volRow.at, start) !== 0) {
+      // F4: the row marks the void START, usually at startTime itself. t is set whenever
+      // the row has a usable instant, even one equal to the session start, so "row at the
+      // start" (measured timing) and "no row" (no timing) stay distinct. The emitted
+      // string keeps the fixed millisecond form every other timestamp in the dataset has;
+      // `at` keeps the full wire precision.
+      if (Number.isFinite(volRow.at.ms)) {
         t = new Date(volRow.at.ms).toISOString()
         at = volRow.at
       }
@@ -334,7 +492,8 @@ function buildVoidFacts(
       qMaxMlS: numeric(PER_VOID.qMaxMlS, k),
       activeS: numeric(PER_VOID.activeS, k),
       osmolality: numeric(PER_VOID.osmolality, k),
-      colorHex: colour(PER_VOID.colorHex, k),
+      colorHex: colours[k]!.hex,
+      colorLab: colours[k]!.lab,
     }
     const qAvg = facts.qAvgMlS.value
     const qMax = facts.qMaxMlS.value
@@ -349,7 +508,11 @@ function buildVoidFacts(
         activeS: facts.activeS.value,
         osmolality: facts.osmolality.value,
         colorHex: facts.colorHex.value,
+        colorSamples: colourSamplesFrom(colours[k]!.samples, at),
         flowAvailable: qAvg !== null && qMax !== null && qAvg > 0 && qMax > 0 && qAvg <= qMax,
+        // F2: about 18% of real flow voids carry urine.flow.avg without urine.flow.max; the
+        // average is still a measurement, unless a present peak contradicts it
+        avgFlowAvailable: qAvg !== null && qAvg > 0 && (qMax === null || qAvg <= qMax),
       },
       facts,
       at,
@@ -440,7 +603,7 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
           : fact(elapsed.value, 'endTime-startTime')
 
   // voids first: the urination active time of the visit is the sum over its voids
-  const voidFacts = buildVoidFacts(table, id, start, hasUrination)
+  const voidFacts = buildVoidFacts(table, id, start, endUsable ? end : null, hasUrination, hasStool)
 
   const facts: SessionFacts = {
     totalSessionS: firstOf(
@@ -455,10 +618,11 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
     buoyancy: classFact(table, S.pooBuoyancy, parseBuoyancy),
     diameter: classFact(table, S.pooDiameter, parseSizeClass),
     volume: classFact(table, S.pooVolume, parseSizeClass),
+    // poo.time-to-first-evacuation is NOT a fallback: it equals the habits value in only
+    // about 20% of the visits that carry both (real-account probe, F8)
     timeToFirstS: firstOf(
       habitFact(habits, 'timeToFirstEvacuationS', habitSeconds),
       table.latestNumber(S.habitsTimeToFirst),
-      table.latestNumber(S.pooTimeToFirst),
     ),
     activeEvacuationS: firstOf(
       habitFact(habits, 'activeEvacuationTimeS', habitSeconds),
@@ -475,16 +639,24 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
     activePeeSumS: peeActiveSum(table, voidFacts.length),
   }
 
-  // The StoolRecord exists whenever the session carries any stool input (contract). Whether
-  // the session COUNTS as a stool is decided by the single presence rule, isStoolSession.
+  // The StoolRecord exists when the session carries POSITIVE stool input (contract): the
+  // flag, a valid Bristol type or class, a user entry, or a timing or count above 0. A zero
+  // row or an empty JSON array is not input. Whether the session COUNTS as a stool is
+  // decided by the single presence rule, isStoolSession; a record that holds only timing
+  // is not a stool. A positive paper count also keeps the record, so the replay and HUD
+  // keep the recorded paper events, but it is not stool evidence (isStoolSession ignores it).
+  const userFeatures = textRows(table, S.userStoolFeatures)
+  const userSymptoms = textRows(table, S.userSymptoms)
   const hasStoolData =
     hasStool ||
     facts.bristol.value !== null ||
-    STOOL_SERIES.some((s) => table.has(s)) ||
-    (habits !== undefined &&
-      ['timeToFirstEvacuationS', 'activeEvacuationTimeS', 'wrapUpTimeS', 'numberOfEvacuations'].some(
-        (k) => habits[k] !== undefined && habits[k] !== null,
-      ))
+    facts.volume.value !== null ||
+    facts.diameter.value !== null ||
+    facts.buoyancy.value !== null ||
+    STOOL_TEXT_SERIES.some((s) => textRows(table, s).length > 0) ||
+    STOOL_TIMING_SERIES.some((s) => anyPositiveRow(table, s)) ||
+    STOOL_TIMING_HABITS.some(([field, parse]) => isPositive(habitFact(habits, field, parse))) ||
+    isPositive(facts.tpWads)
 
   const stool: StoolRecord | null = hasStoolData
     ? {
@@ -499,8 +671,8 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
         activeEvacuationS: facts.activeEvacuationS.value,
         wrapUpS: facts.wrapUpS.value,
         tpWads: facts.tpWads.value,
-        userFeatures: textRows(table, S.userStoolFeatures),
-        userSymptoms: textRows(table, S.userSymptoms),
+        userFeatures,
+        userSymptoms,
       }
     : null
 
@@ -581,6 +753,9 @@ function peeActiveSum(table: SeriesTable, voidCount: number): Fact<number> {
     else sum.add(v)
   }
   if (invalid > 0) return missing(`${invalid} of ${rows.length} ${series} rows are not valid, so their sum is incomplete`)
+  // no void and only zero rows: the device reported no urination time, which is a true 0
+  // (F5 zero rows on stool-only visits), not rows that cannot be matched
+  if (voidCount === 0 && sum.value === 0) return fact(0, series)
   if (rows.length !== voidCount) {
     return missing(
       rows.length < voidCount
@@ -593,9 +768,35 @@ function peeActiveSum(table: SeriesTable, voidCount: number): Fact<number> {
   return fact(total, series)
 }
 
+/**
+ * The entries of one text row. The API sends user-input.* as JSON array strings, usually
+ * '[]' (F12): an array gives its non-blank string elements (trimmed) and any other non-null
+ * element as JSON text, so an empty array is no entry. A blank row is no entry. Anything
+ * else (a JSON object, free text, malformed JSON) is kept as one raw entry.
+ */
+function textEntries(value: string): string[] {
+  const t = value.trim()
+  if (t === '') return []
+  if (t.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(t)
+      if (Array.isArray(parsed)) {
+        return parsed.flatMap((x: unknown) => {
+          if (typeof x === 'string') return x.trim() === '' ? [] : [x.trim()]
+          if (x === null || x === undefined) return []
+          return [JSON.stringify(x)]
+        })
+      }
+    } catch {
+      // not JSON: kept as one raw entry below
+    }
+  }
+  return [value]
+}
+
 function textRows(table: SeriesTable, series: string): string[] {
   const raw = Object.hasOwn(table.rawSeries, series) ? table.rawSeries[series] : undefined
-  return raw === undefined ? [] : raw.map((r) => r.value)
+  return raw === undefined ? [] : raw.flatMap((r) => textEntries(r.value))
 }
 
 /**

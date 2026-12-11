@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { writeFile } from 'node:fs/promises'
 import { build } from 'vite'
-import { expect, openReplay, test } from './support.ts'
+import { expect, openReplay, serveStageExamples, test } from './support.ts'
 import type { inspectEarthPigment, inspectExportOrigin, inspectFrames, inspectMatterPixels, inspectStageMatrix, inspectStreamOptics, StageSubject } from './frame-fixture.ts'
 
 test.beforeEach(async ({ page }) => {
@@ -63,7 +63,7 @@ const subjects = {
 test('Hero resolves the Bristol 2 flank and keeps its pixels dark and earthy at 1x', async ({ page }) => {
   const pixels = await page.evaluate(async (url: string) => {
     const fixture: { inspectEarthPigment: typeof inspectEarthPigment } = await import(url)
-    return fixture.inspectEarthPigment(await (await fetch('./data/derived.json')).json())
+    return fixture.inspectEarthPigment()
   }, '/frame-fixture.js')
   expect(pixels.count).toBeGreaterThan(100)
   expect(pixels.maxLightness).toBeLessThan(.42)
@@ -78,7 +78,7 @@ for (const [name, subject] of Object.entries(subjects)) {
     const sheet = await page.evaluate(async ({ url, subject }: { url: string; subject: StageSubject }) => {
       await document.fonts.ready
       const fixture: { inspectStageMatrix: typeof inspectStageMatrix } = await import(url)
-      return fixture.inspectStageMatrix(await (await fetch('./data/derived.json')).json(), subject)
+      return fixture.inspectStageMatrix(subject)
     }, { url: '/frame-fixture.js', subject })
     const path = info.outputPath(subject + '-presets-and-cuts.png')
     await writeFile(path, Buffer.from(sheet, 'base64'))
@@ -111,6 +111,9 @@ test('Top has no matter pixels in the removed half and demo voids have visible j
 test('the floating Bristol 2 solids have visible water between their ends at the Top intake', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await serveStageExamples(page)
+  // beforeEach has loaded the app already; leave it so the session route fetches the data again
+  await page.goto('about:blank')
   const replay = await openReplay(page, subjects['floating Bristol 2'])
   await replay.getByText('Replay controls', { exact: true }).click()
   await replay.getByLabel('Quality', { exact: true }).selectOption('high')

@@ -81,9 +81,11 @@ interface FixtureSession {
   /** null when the session length was not measured (never read as 0) */
   durationS: number | null
   voids: { flowAvailable: boolean; volumeMl: number | null }[]
+  stool: { bristol: number | null; tpWads: number | null } | null
 }
 
 const derivedPath = fileURLToPath(new URL('../fixtures/demo/derived.json', import.meta.url))
+const stageExamplesPath = fileURLToPath(new URL('../web/stage/stage-examples.json', import.meta.url))
 const contextPath = fileURLToPath(new URL('../fixtures/demo/context.json', import.meta.url))
 
 let cached: FixtureSession[] | null = null
@@ -97,6 +99,18 @@ export function demoDerivedJson(): Record<string, unknown> & { sessions: Record<
   return JSON.parse(readFileSync(derivedPath, 'utf8'))
 }
 
+/**
+ * Serve the demo dataset with the frozen stage examples (web/stage/stage-examples.ts) added.
+ * Tests that pin stage geometry to one particular stool replay one of these, so a
+ * regenerated demo does not move them.
+ */
+export async function serveStageExamples(page: Page): Promise<void> {
+  const ds = demoDerivedJson()
+  const examples = (JSON.parse(readFileSync(stageExamplesPath, 'utf8')) as { sessions: Record<string, unknown>[] }).sessions
+  ds.sessions = [...ds.sessions, ...examples].sort((a, b) => String(a.start).localeCompare(String(b.start)))
+  await page.route('**/data/derived.json', (route) => route.fulfill({ json: ds }))
+}
+
 export function demoContextJson(): { schemaVersion: number; files: { source: string; points: { t: string; tEnd?: string; metric: string; v: number; unit: string }[] }[] } {
   return JSON.parse(readFileSync(contextPath, 'utf8'))
 }
@@ -107,13 +121,18 @@ export interface PickedSessions {
   combined: string
 }
 
-/** One session of each kind: urine only (with a usable flow), stool only, and both. */
+/**
+ * One session of each kind: urine only (with a usable flow), stool only, and both. A combined
+ * visit has no volume or flow (the device reports neither in a visit with stool, F1), so it
+ * is chosen by its flags alone.
+ */
 export function pickSessions(): PickedSessions {
   const all = demoSessions()
   const urine = all.find((s) => s.hasUrination && !s.hasStool && (s.durationS ?? 0) >= 30 && s.voids.some((v) => v.flowAvailable))
   const stool = all.find((s) => s.hasStool && !s.hasUrination)
-  const both = all.filter((s) => s.hasStool && s.hasUrination && s.voids.some((v) => v.volumeMl !== null))
-  const combined = both.find((s) => s.voids.some((v) => v.flowAvailable)) ?? both[0]
+  // with a few paper uses, so the replay has a cluster of paper events to choose from
+  const combined = all.find((s) => s.hasStool && s.hasUrination && s.stool?.bristol != null && (s.stool.tpWads ?? 0) >= 3)
+    ?? all.find((s) => s.hasStool && s.hasUrination && s.stool?.bristol != null)
   if (!urine || !stool || !combined) throw new Error('the demo fixture lacks a urine-only, stool-only or combined session')
   return { urine: urine.id, stool: stool.id, combined: combined.id }
 }

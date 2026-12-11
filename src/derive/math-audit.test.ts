@@ -89,7 +89,7 @@ describe('math-01: timestamps are ordered and compared at full wire precision', 
     expect(s.stool!.bristol).toBe(5)
   })
 
-  it('VoidRecord.t is set when the volume row differs from the start by less than a millisecond', () => {
+  it('VoidRecord.t is set from the volume row whether or not it differs from the start below the millisecond', () => {
     const s = norm({
       startTime: '2026-12-01T10:00:00.000100Z',
       hasUrination: true,
@@ -101,7 +101,8 @@ describe('math-01: timestamps are ordered and compared at full wire precision', 
       hasUrination: true,
       metrics: [metric('urine.volume', '200', '2026-12-01T10:00:00.0001000Z')],
     })
-    expect(same.voids[0]!.t).toBeNull()
+    // F4: a row at the start is the void start, so it is timed too (it was null before)
+    expect(same.voids[0]!.t).toBe('2026-12-01T10:00:00.000Z')
   })
 
   it('session revisions: the greater `updated` wins below the millisecond, in either order', () => {

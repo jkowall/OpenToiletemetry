@@ -13,6 +13,24 @@ export const THRONE_API_PREFIX = '/personal/v1'
 /** Known values today. Treat any other string as an unknown type, never throw. */
 export type ThroneSessionType = 'THRONE_DEVICE' | 'APP_IMAGE' | 'MANUAL'
 
+/**
+ * The session types the API documents, as they arrive on the wire (upper case). The
+ * real-account probe also met an undocumented value: any other string is an unknown
+ * type, which a consumer reports as such and never echoes (it may be free text).
+ */
+export const KNOWN_SESSION_TYPES: readonly ThroneSessionType[] = ['THRONE_DEVICE', 'APP_IMAGE', 'MANUAL']
+
+/**
+ * The documented session type a raw value names, compared after trimming and upper-casing,
+ * else null. The one classifier every consumer (replay HUD, OTLP, MCP) uses, so a padded or
+ * lower-case value is never a device visit in one place and 'other' in another.
+ */
+export function knownSessionType(type: unknown): ThroneSessionType | null {
+  if (typeof type !== 'string') return null
+  const t = type.trim().toUpperCase()
+  return (KNOWN_SESSION_TYPES as readonly string[]).includes(t) ? (t as ThroneSessionType) : null
+}
+
 export interface ThroneMe {
   id: string
   firstName?: string
@@ -94,9 +112,11 @@ export interface ThroneErrorBody {
 }
 
 /**
- * Documented metric series. IMPORTANT UNKNOWN: whether a series can appear more
- * than once per session (for example one urine.volume per void). All code must
- * handle 0, 1 or many rows per series.
+ * Documented metric series. Rows per session, as seen on the real account (probe F3):
+ * urine.color.avg is a within-void series of up to about 490 '#rrggbb' samples strictly
+ * inside (startTime, endTime]; every other series has one row at startTime (bss and
+ * gut-health.score occasionally a second one inside the visit). The API does not document
+ * this, so all code must still handle 0, 1 or many rows per series.
  *
  * Units: active-time.* are MICROSECONDS; bathroom-habits.*-s are SECONDS.
  */
@@ -141,10 +161,14 @@ export const DOCUMENTED_SERIES: readonly string[] = Object.values(THRONE_SERIES)
  *  seconds : decimal, SECONDS. Negative is null.
  *  class   : lowercase trimmed token (see METRIC_SPEC for accepted values).
  *  hex     : colour, see METRIC_SPEC.
- *  text    : passed through untouched.
+ *  text    : the API sends JSON array strings (usually '[]'). An array gives its non-blank
+ *            string elements; '[]' and a blank row give no entry; anything else is kept as
+ *            one raw entry. The raw row is always kept.
  *
  * Source precedence for timing quantities: the `bathroomHabits` object, then the
- * matching `bathroom-habits.*` series, then (time to first only) `poo.time-to-first-evacuation`.
+ * matching `bathroom-habits.*` series. `poo.time-to-first-evacuation` is NOT a fallback for
+ * the time to first movement: on the real account it equals the habits value in only about
+ * 20% of the visits that carry both.
  */
 export type SeriesParse = 'decimal' | 'count' | 'micros' | 'seconds' | 'class' | 'hex' | 'text'
 

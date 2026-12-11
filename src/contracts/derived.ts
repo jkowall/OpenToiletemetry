@@ -73,19 +73,37 @@ export type Buoyancy = 'sinking' | 'floating' | 'mixed'
  * VOID CONSTRUCTION (normative):
  *  - Let V = the urine.volume rows sorted by (timestamp, original array index).
  *  - |V| >= 1: one VoidRecord per row, index i = position in that order.
- *  - |V| == 0 and (hasUrination or any urine.* / active-time.pee row exists): exactly one
- *    VoidRecord with volumeMl null.
- *  - Every other per-void series (urine.flow.avg, urine.flow.max, osmolality, colour,
- *    active-time.pee) is matched ONE-TO-ONE BY RANK: if it has exactly |V| rows (or
+ *  - |V| == 0 and (hasUrination, or a documented urine.* row whose value passes its parse
+ *    rule and, for a number, is above 0, or an active-time.pee row whose value is above 0):
+ *    exactly one VoidRecord with volumeMl null. A zero, empty or invalid row is not
+ *    evidence of a void: the API sends active-time.pee = '0' on stool-only visits and on
+ *    visits with neither activity. A combined visit (stool and urination) carries colour
+ *    and osmolality but no volume, so it still gets its one void. The device never reports
+ *    volume or flow when stool is present, so that void's volume reason says so.
+ *  - The one-row per-void series (urine.flow.avg, urine.flow.max, osmolality,
+ *    active-time.pee) are matched ONE-TO-ONE BY RANK: if a series has exactly |V| rows (or
  *    exactly 1 row when there is exactly 1 void), the k-th row in (timestamp, index) order
  *    belongs to the k-th void. Any other count is ambiguous: that field is null on every
  *    void of the session. A row is never shared between voids. Raw rows stay in rawSeries.
+ *  - urine.color.avg is a WITHIN-VOID SERIES (up to about 490 samples strictly inside the
+ *    visit), never rank-matched. Rows are assigned BY TIME WINDOW: with one void, the rows
+ *    in (startTime, endTime] (all rows when none falls inside); with several, void k takes
+ *    [at_k, at_{k+1}) of the volume instants and the last window ends at endTime inclusive.
+ *    Unparseable or equal volume instants: the colour is null on every void. Invalid
+ *    samples are skipped. colorHex is the MEDOID (the valid sample nearest the per-channel
+ *    CIELAB median), a colour the device reported; urine.color.b_star is the b* of the
+ *    median itself. Every row stays in rawSeries.
  */
 export interface VoidRecord {
   /** stable key: `${sessionId}#v${index}` */
   key: string
   index: number
-  /** timestamp of the urine.volume row when it differs from the session start, else null */
+  /**
+   * Timestamp of the void's urine.volume row (per the real-account probe, the void START;
+   * often equal to the session start), or null when the void has no usable volume row (a
+   * combined visit, or a void built from other urine evidence). A consumer that needs an
+   * instant treats null as the session start, without calling it measured timing.
+   */
   t: string | null
   volumeMl: number | null
   qAvgMlS: number | null
@@ -94,12 +112,64 @@ export interface VoidRecord {
   activeS: number | null
   /** Throne's optical estimate; unit as delivered (believed mOsm/kg, unverified) */
   osmolality: number | null
-  /** normalised '#rrggbb' lowercase, or null */
+  /**
+   * normalised '#rrggbb' lowercase, or null: the medoid of the void's urine.color.avg
+   * samples (VOID CONSTRUCTION), so always one of the colours the device reported
+   */
   colorHex: string | null
-  /** true when qAvgMlS > 0, qMaxMlS > 0 and qAvgMlS <= qMaxMlS */
+  /**
+   * The PAIR: true when qAvgMlS > 0, qMaxMlS > 0 and qAvgMlS <= qMaxMlS. Gates what needs
+   * the peak: the shape factor, the peak exit speed, fit eligibility and the residual.
+   */
   flowAvailable: boolean
+  /**
+   * The AVERAGE alone: true when qAvgMlS > 0 and, when qMaxMlS is present, qAvgMlS <=
+   * qMaxMlS. About 18% of real flow voids carry urine.flow.avg without urine.flow.max, so
+   * this can be true while flowAvailable is false. Gates what needs only the average: the
+   * flow time, the intermittency proxy and the mean exit speed. flowAvailable implies it.
+   */
+  avgFlowAvailable: boolean
+  /**
+   * The void's valid urine.color.avg samples (the same window as colorHex, VOID
+   * CONSTRUCTION), normalised '#rrggbb' lowercase, in time order, spread evenly down to at
+   * most MAX_COLOR_SAMPLES (first and last kept). offsetS is seconds from the void's
+   * instant: its urine.volume row (t), else the session start. Empty when the void has no
+   * valid colour sample. Optional: a dataset written before the field existed has none.
+   * Every raw row stays in rawSeries.
+   */
+  colorSamples?: ColorSample[]
   /** void-scope metric values keyed by metric id */
   metrics: Record<string, MetricValue>
+}
+
+/** One measured colour sample of a void (VoidRecord.colorSamples). */
+export interface ColorSample {
+  offsetS: number
+  /** '#rrggbb' lowercase */
+  hex: string
+}
+
+/**
+ * At most this many colour samples are kept per void (VoidRecord.colorSamples) and per
+ * urine event (UrineEvent.colorSamples): enough for the stream colour to follow the
+ * series, while a real void (up to about 490 samples) stays small in derived.json.
+ */
+export const MAX_COLOR_SAMPLES = 64
+
+/**
+ * Keep at most `max` items, spread evenly over the list and always keeping the first and
+ * the last (index round(k (n - 1) / (max - 1))). Order is preserved; a list that already
+ * fits is returned as a copy. Pure and deterministic.
+ */
+export function decimateEvenly<T>(items: readonly T[], max: number): T[] {
+  const n = items.length
+  const m = Math.floor(max)
+  if (n <= m) return [...items]
+  if (m <= 0) return []
+  if (m === 1) return [items[0]!]
+  const out: T[] = []
+  for (let k = 0; k < m; k++) out.push(items[Math.round((k * (n - 1)) / (m - 1))]!)
+  return out
 }
 
 /**
@@ -128,7 +198,12 @@ export interface StoolRecord {
   activeEvacuationS: number | null
   wrapUpS: number | null
   tpWads: number | null
-  /** raw user entries, one string per row, untouched (may be JSON or free text) */
+  /**
+   * The user's entries. A row holding a JSON array string (the API's usual form, often
+   * '[]') contributes its non-blank string elements, trimmed, and any other element as
+   * JSON text; a blank row contributes nothing; any other row is kept as one raw string
+   * (JSON object or free text). An empty array is therefore no entry at all.
+   */
   userFeatures: string[]
   userSymptoms: string[]
 }
@@ -157,7 +232,17 @@ export interface DerivedSession {
   /** true when the local start time is inside the sleep window */
   night: boolean
   voids: VoidRecord[]
-  /** non-null when hasStool is true or any stool series exists */
+  /**
+   * Non-null when hasStool is true or the session carries positive stool input: a valid
+   * Bristol type, a valid poo.volume / poo.diameter / poo.buoyancy class, a non-empty user
+   * entry, or a stool timing or count (active-time.poo, poo.time-to-first-evacuation, a
+   * bathroomHabits field or bathroom-habits series) whose value is above 0. A paper count
+   * above 0 (totalTpWads) also keeps the record so the replay keeps the recorded paper
+   * events; paper alone is not a stool. A zero row or
+   * an empty JSON array does not create it (the API sends active-time.poo = '0' on nearly
+   * every device visit). Whether the session COUNTS as a stool is isStoolSession: a record
+   * that holds only timing is not a stool, and no consumer draws or counts it as one.
+   */
   stool: StoolRecord | null
   scores: ThroneScores
   insights: Record<string, string>
@@ -171,6 +256,30 @@ export interface DerivedSession {
   updated: string
   /** every raw metric row grouped by series, in original order, for the provenance drawer */
   rawSeries: Record<string, ThroneMetric[]>
+}
+
+/**
+ * THE stool-presence rule, shared by derive, the script compiler and the UI (re-exported
+ * by src/derive/metrics/types.ts and src/ui-core/lib/shape.ts): a session is a stool
+ * session when it is flagged hasStool, or carries a Bristol type, or carries positive
+ * stool-specific evidence (a valid poo.volume, poo.diameter or poo.buoyancy class).
+ * Timing rows, wad counts, free text and values that fail their parse rule are not
+ * evidence of a stool, so a StoolRecord that holds only those is not a stool.
+ *
+ * Tolerant of partial JSON (a missing stool or field reads as absent), because the UI
+ * applies it to a dataset read from disk.
+ */
+export function isStoolSession(s: Pick<DerivedSession, 'hasStool' | 'stool'>): boolean {
+  if (s.hasStool === true) return true
+  const st = s.stool
+  return (
+    st !== null &&
+    st !== undefined &&
+    ((st.bristol !== null && st.bristol !== undefined) ||
+      (st.volume !== null && st.volume !== undefined) ||
+      (st.diameter !== null && st.diameter !== undefined) ||
+      (st.buoyancy !== null && st.buoyancy !== undefined))
+  )
 }
 
 export interface DerivedDay {
@@ -267,8 +376,14 @@ export interface DerivedDataset {
     lastDay: string | null
     daysWithSessions: number
     daysTotal: number
-    /** share of voids with flowAvailable, null when there are no voids */
+    /** share of voids with flowAvailable (average AND peak), null when there are no voids */
     flowCoverage: number | null
+    /**
+     * share of voids with avgFlowAvailable (a usable average, with or without a peak),
+     * null when there are no voids. Always >= flowCoverage. Absent in files written before
+     * the field existed.
+     */
+    avgFlowCoverage?: number | null
     /**
      * Sessions derive received but left out of the dataset because their start time was
      * unusable. Omitted or all zero when nothing was dropped.
@@ -286,10 +401,12 @@ export type DeriveFn = (
 
 /**
  * CLARIFICATIONS (after wave 1; no type changes):
- *  - VoidRecord.t is the timestamp of the void's rows exactly as delivered. The API does not
- *    document whether it marks the start or the end of the void (the day-one probe report
- *    is meant to answer this). Consumers that need a start time treat t as the start; when
- *    start + duration overruns the session they fall back to reading t as the end. Any
+ *  - VoidRecord.t is the timestamp of the void's urine.volume row exactly as delivered. The
+ *    API does not document whether it marks the start or the end of the void; the
+ *    real-account probe found the rows at the void START (usually equal to startTime), so
+ *    t is set whenever the row exists, even when it equals the session start. Consumers
+ *    treat t as the start; when start + duration overruns the session they may still fall
+ *    back to reading t as the end. Any
  *    placement that differs from the delivered timestamp, or that had no timestamp at all,
  *    must be labelled as modeled timing (a HUD item), never shown as measured.
  *  - A consumer that meets a MetricKind outside the three contract values treats it as

@@ -13,6 +13,7 @@ import type {
   VoidRecord,
 } from '../../contracts/derived.ts'
 import { M } from '../../contracts/metric-ids.ts'
+import type { Lab } from '../color.ts'
 import type { Instant } from '../parse.ts'
 import type { Fact } from '../values.ts'
 
@@ -57,17 +58,11 @@ export function defineMetric<I>(
 }
 
 /**
- * THE stool-presence rule, used by every count, history and rolling metric: a session is
- * a stool session when it is flagged hasStool, or carries a Bristol type, or carries
- * positive stool-specific evidence (a valid poo.volume, poo.diameter or poo.buoyancy
- * class). Timing rows, wad counts, free text and values that fail their parse rule are
- * not evidence of a stool.
+ * THE stool-presence rule, used by every count, history and rolling metric. It lives in
+ * the contract (src/contracts/derived.ts) so that derive, the script compiler and the UI
+ * share one copy; re-exported here for the derive modules.
  */
-export function isStoolSession(s: Pick<DerivedSession, 'hasStool' | 'stool'>): boolean {
-  if (s.hasStool) return true
-  const st = s.stool
-  return st !== null && (st.bristol !== null || st.volume !== null || st.diameter !== null || st.buoyancy !== null)
-}
+export { isStoolSession } from '../../contracts/derived.ts'
 
 /** What the count metrics list as their inputs for the stool-presence rule. */
 export const STOOL_PRESENCE_INPUTS: readonly string[] = [
@@ -85,6 +80,14 @@ export const STOOL_PRESENCE_TEXT =
 
 export const NEEDS_DATASET_REASON = 'needs dataset context; computed by derive'
 
+/**
+ * The missing reason of a void's volume in a session flagged hasStool. Real-account probe
+ * F1: the device reports urine.volume and urine.flow.* only on pee-only visits, never when
+ * the visit also has stool. This is systematic device behaviour, not a failed measurement.
+ */
+export const VOLUME_NOT_REPORTED_WITH_STOOL =
+  'urine.volume not present: the device does not report volume when stool is present'
+
 // ---------------------------------------------------------------- void scope
 
 /** Per-field facts for one void, including why a field is null. */
@@ -94,7 +97,13 @@ export interface VoidFacts {
   qMaxMlS: Fact<number>
   activeS: Fact<number>
   osmolality: Fact<number>
+  /** the medoid of the void's urine.color.avg samples: a colour the device reported */
   colorHex: Fact<string>
+  /**
+   * the per-channel CIELAB median of the same samples (derived); its src states how many
+   * samples were summarised, how many were valid and how many fell outside the void window
+   */
+  colorLab: Fact<Lab>
 }
 
 export interface VoidInput {
@@ -155,6 +164,11 @@ export interface SessionInput {
 
 export interface DayVoid {
   record: VoidRecord
+  /**
+   * The void's session is flagged hasStool. The device reports no volume or flow there
+   * (F1), so a missing volume has a known, systematic cause.
+   */
+  stoolSession: boolean
   /** instant of the void: its own timestamp, else the session start (whole milliseconds) */
   ms: number
   /** the same instant at full wire precision; gaps and intervals are measured on it when present */

@@ -12,7 +12,7 @@
   import Badge from '../design/Badge.svelte'
   import { stagePieceReadouts } from '../stage/piece-readouts.ts'
   import { replayHud } from '../lib/hud.ts'
-  import { activeCaptions, emittingAt } from '../lib/narrative.ts'
+  import { activeCaptions, emittingAt, GAP_CAPTION_TEXT } from '../lib/narrative.ts'
   import { currentEvent, spokenTitle, heldClock, hudWindows } from './readouts.ts'
   import type { QualitySetting, ReplayRuntime } from './runtime.ts'
   import ReplayStage from './ReplayStage.svelte'
@@ -48,7 +48,7 @@
   const displayItems = $derived(pieceReadouts?.eventItems(items) ?? items)
   const active = $derived(currentEvent(displayItems, time, flushSpan))
   const captions = $derived(activeCaptions(script, time))
-  const flowPause = $derived(captions.find(c => c.text.startsWith('Flow pause')))
+  const flowPause = $derived(captions.find(c => c.text === GAP_CAPTION_TEXT))
   const activeTitle = $derived(flowPause && active?.kind === 'urine'
     ? spokenTitle(active) + '. ' + flowPause.text + ' (modeled)' : active ? spokenTitle(active) : 'Between events')
   const finished = $derived(tickForTime(time, script.durationS) >= totalTicks(script.durationS))

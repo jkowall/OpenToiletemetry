@@ -76,11 +76,23 @@ export const MAX_VOID_DRAWN_S = 120
 /** Contract default for the average flow when neither flow nor active time is known, mL/s. */
 export const DEFAULT_QAVG_ML_S = 12
 
-/** activeS / flowTime above which the void is drawn as two lobes with a pause. */
-export const LOBE_SPLIT_RATIO = 1.1
+/**
+ * Expected active time per second of flow time. The device's active time includes its
+ * onset and tail detection: on the one real account probed (F4), flow time / active time
+ * has a median of about 0.91 (IQR 0.87 to 0.94), so a void with no interruption at all
+ * still shows active time of about T / 0.91. That overhead is not a gap in the flow and is
+ * never drawn as one. Provisional until the probe reports the spread of the ratio (O6).
+ */
+export const EXPECTED_ACTIVE_FLOW_RATIO = 1 / 0.91
 
-/** activeS / flowTime above which the void is drawn as three lobes with two pauses. */
-export const LOBE_TRIPLE_RATIO = 1.6
+/**
+ * activeS / (EXPECTED_ACTIVE_FLOW_RATIO x flowTime) above which the void is drawn as two
+ * lobes with a gap: about 1.26 T, above the top of the real ratio's IQR. Provisional (O6).
+ */
+export const LOBE_SPLIT_MARGIN = 1.15
+
+/** The same ratio above which the void is drawn as three lobes with two gaps. */
+export const LOBE_TRIPLE_MARGIN = 1.6
 
 /** Share of the flow time (and so of the volume) given to each lobe. Each row sums to 1. */
 export const LOBE_FRACTIONS: Readonly<Record<2 | 3, readonly number[]>> = {
@@ -92,7 +104,11 @@ export const LOBE_FRACTIONS: Readonly<Record<2 | 3, readonly number[]>> = {
 export const CURVE_SAMPLES = 81
 export const LOBE_SAMPLES = 41
 
-/** How long the 'volume not measured' caption holds the urine slot, seconds. */
+/**
+ * How long the 'volume not measured' caption holds the urine slot, seconds, when the void
+ * has no measured active time. With one, the slot spans the active time instead, bounded
+ * below by this and above by MAX_VOID_DRAWN_S.
+ */
 export const UNMEASURED_VOID_CAPTION_S = 3
 
 /**
@@ -139,9 +155,27 @@ export const MAX_PAPER_EVENTS = 100
 export const MAX_VOIDS_DRAWN = 12
 
 export const CAPTION_VOLUME_NOT_MEASURED = 'Urination detected, volume not measured'
+
+/**
+ * Label of the compressed idle tail before the flush on a visit with no stool. It is a
+ * layout span, not a device quantity: "Wrap-up" is the stool's stool.wrap_up_time, so a
+ * pee-only or empty visit never gets that word.
+ */
+export const CAPTION_IDLE_TAIL = 'Interval before flush'
 export const CAPTION_TIMING_NOT_MEASURED = 'Urination timing not measured (modeled placement)'
 export const CAPTION_TIMING_AS_END = 'Urination timing modeled (timestamp read as the end of the void)'
 export const CAPTION_TIMING_FITTED = 'Urination timing modeled (placed to fit the session)'
+
+/**
+ * Caption at the first event of a record the device did not produce (hud.ts
+ * sessionSource). The event structure stays the same; the caption says what it rests on.
+ * An unrecognised type is never echoed.
+ */
+export const SOURCE_CAPTION: Readonly<Record<'photo' | 'manual' | 'unrecognised', string>> = {
+  photo: 'Logged from a photo in the app: no device timing or sizes; the replay is illustrative',
+  manual: 'Manual entry: no device measurements; the replay is illustrative',
+  unrecognised: 'Unrecognised record type: timing and sizes are modeled where not reported',
+}
 
 /**
  * The replay disclaimer burned into every frame: what a replay is, and the non-affiliation

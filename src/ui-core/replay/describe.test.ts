@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { FlushScript, StoolEvent, UrineEvent } from '../../contracts/script.ts'
 import { FIXTURE_SCRIPTS } from '../../script/index.ts'
 import { M } from '../../contracts/metric-ids.ts'
+import { derive } from '../../derive/index.ts'
+import { realPeeOnly } from '../../derive/real-shape.ts'
+import { UTC_SETTINGS } from '../../derive/testing.ts'
+import { compile } from '../../script/compile.ts'
 import {
   activeEventIndices,
   describeAsText,
@@ -10,10 +14,12 @@ import {
   DRAWN_FLOW_ACTIVE_TIME_LABEL,
   DRAWN_FLOW_DEFAULT_LABEL,
   DRAWN_FLOW_UNKNOWN_SOURCE_LABEL,
+  DRAWN_WITH_GAP_NOTE,
   DRAWN_FLOW_CAPPED_LABEL,
   emptyReason,
   fmtClock,
   fmtNum,
+  isCappedUrine,
   isReplayable,
   modeledText,
   NOT_MEASURED_TEXT,
@@ -170,7 +176,7 @@ describe('describeEvents', () => {
     expect(st!.facts.filter((f) => f.kind === 'measured')).toEqual([])
   })
 
-  it('marks default flow as modeled and notices pauses', () => {
+  it('marks default flow as modeled and notices a drawn gap', () => {
     const paused: UrineEvent = {
       ...urine,
       flowMeasured: false,
@@ -187,7 +193,10 @@ describe('describeEvents', () => {
     const [u] = describeEvents(script({ events: [paused] }))
     // the drawing rate of an older script is modeled and never labelled 'Average flow' (honesty-F1)
     expect(u!.facts.find((f) => f.label === DRAWN_FLOW_UNKNOWN_SOURCE_LABEL)!.kind).toBe('modeled')
-    expect(u!.note).toMatch(/pauses/)
+    // H4: the gap is named as active time beyond the device's usual onset and tail time,
+    // not as a pause in the flow
+    expect(u!.note).toBe(DRAWN_WITH_GAP_NOTE)
+    expect(u!.note).not.toMatch(/pause|intermitt/i)
   })
 
   it('numbers paper uses and marks the flush as added by the replay', () => {
@@ -366,6 +375,46 @@ describe('polish U-07: a missing flow is never badged measured, and the list agr
       expect(facts.some((f) => f.id === M.urineFlowAvg || f.id === M.urineFlowTime)).toBe(false)
       expect(measuredFacts(facts).map((f) => f.label)).not.toContain('Average flow')
     }
+  })
+
+  it('an average without a peak (F2) is measured and not called capped; the peak says default shape', () => {
+    const ev: UrineEvent = { ...urine, flowMeasured: false, avgFlowSource: 'measured', peakFlowSource: 'modeled', capped: false }
+    const facts = items(ev).facts
+    const avg = facts.filter((f) => f.label.startsWith('Average flow'))
+    expect(avg).toHaveLength(1)
+    expect(avg[0]).toMatchObject({ label: 'Average flow', kind: 'measured', id: M.urineFlowAvg })
+    expect(facts.some((f) => /capped/i.test(f.label))).toBe(false)
+    expect(facts.find((f) => f.label === 'Peak flow')).toMatchObject({ value: 'not measured (default shape)', unavailable: true, id: M.urineFlowMax })
+    expect(facts.find((f) => f.label.startsWith('Flow time'))).toMatchObject({ label: 'Flow time (volume / average flow)', kind: 'derived' })
+    expect(facts.find((f) => f.label === 'Peak of the drawn curve')!.value).toMatch(/default shape/)
+  })
+
+  it('a compiled avg-only void (F2) with its HUD lists "Peak flow" exactly once', () => {
+    const ds = derive(
+      [realPeeOnly({ id: 'avg-only', startMs: Date.parse('2026-12-01T07:00:00.000Z'), volumeMl: 300, qAvgMlS: 15, avgOnly: true })],
+      UTC_SETTINGS,
+      { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+    )
+    const session = ds.sessions[0]!
+    const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+    // the HUD row is there and overlaps the void, so without the dedupe it would be attached too
+    expect(compiled.hud.filter((h) => h.id === M.urineFlowMax)).toHaveLength(1)
+    const list = describeEvents(compiled, session)
+    const urineItem = list.find((i) => i.kind === 'urine')!
+    const peaks = urineItem.facts.filter((f) => f.label.startsWith('Peak flow'))
+    expect(peaks).toHaveLength(1)
+    expect(peaks[0]).toMatchObject({ value: 'not measured (default shape)', id: M.urineFlowMax, unavailable: true })
+    expect(list.flatMap((i) => i.facts).filter((f) => f.label.startsWith('Peak flow'))).toHaveLength(1)
+    expect(describeReadouts(compiled).filter((f) => f.label.startsWith('Peak flow'))).toEqual([])
+  })
+
+  it('reads the capped flag when the script carries it', () => {
+    const capped = items({ ...urine, flowMeasured: false, avgFlowSource: 'measured', peakFlowSource: 'measured', capped: true }).facts
+    expect(capped.some((f) => /capped/i.test(f.label))).toBe(true)
+    expect(isCappedUrine({ flowMeasured: false, avgFlowSource: 'measured', peakFlowSource: 'modeled', capped: false })).toBe(false)
+    // an older script without the flags: flowMeasured false with a measured average meant capped
+    expect(isCappedUrine({ flowMeasured: false, avgFlowSource: 'measured' })).toBe(true)
+    expect(isCappedUrine({ flowMeasured: true, avgFlowSource: 'measured' })).toBe(false)
   })
 
   it('does not trust avgFlowSource "measured" when flowMeasured is false', () => {

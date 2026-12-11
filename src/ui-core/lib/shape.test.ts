@@ -36,11 +36,36 @@ beforeAll(() => {
 })
 
 describe('sessionKind', () => {
+  const none = { stool: null, voids: [] }
   it('classifies by stool and urination flags', () => {
-    expect(sessionKind({ hasStool: true, hasUrination: true })).toBe('both')
-    expect(sessionKind({ hasStool: true, hasUrination: false })).toBe('stool')
-    expect(sessionKind({ hasStool: false, hasUrination: true })).toBe('urine')
-    expect(sessionKind({ hasStool: false, hasUrination: false })).toBe('other')
+    expect(sessionKind({ hasStool: true, hasUrination: true, ...none })).toBe('both')
+    expect(sessionKind({ hasStool: true, hasUrination: false, ...none })).toBe('stool')
+    expect(sessionKind({ hasStool: false, hasUrination: true, ...none })).toBe('urine')
+    expect(sessionKind({ hasStool: false, hasUrination: false, ...none })).toBe('other')
+  })
+
+  // the same rule as the session header (records.ts sessionType), so the timeline and the
+  // header never disagree
+  const sample = makeSampleDataset()
+  const voidRecord = sample.sessions.flatMap((s) => s.voids)[0]!
+  const stoolRecord = sample.sessions.find((s) => s.stool !== null)!.stool!
+
+  it('a Bristol type or a stool class without the hasStool flag is a stool (isStoolSession)', () => {
+    expect(sessionKind({ hasStool: false, hasUrination: false, stool: { ...stoolRecord, bristol: 4 }, voids: [] })).toBe('stool')
+    expect(
+      sessionKind({ hasStool: false, hasUrination: false, stool: { ...stoolRecord, bristol: null, volume: 'small' }, voids: [] }),
+    ).toBe('stool')
+  })
+
+  it('a timing-only stool record is not a stool', () => {
+    const timingOnly = { ...stoolRecord, bristol: null, volume: null, diameter: null, buoyancy: null, activeS: 30 }
+    expect(sessionKind({ hasStool: false, hasUrination: false, stool: timingOnly, voids: [] })).toBe('other')
+    expect(sessionKind({ hasStool: false, hasUrination: false, stool: timingOnly, voids: [voidRecord] })).toBe('urine')
+  })
+
+  it('a void without the hasUrination flag is a urine session, so the label "1 void" matches the kind', () => {
+    expect(sessionKind({ hasStool: false, hasUrination: false, stool: null, voids: [voidRecord] })).toBe('urine')
+    expect(sessionKind({ hasStool: true, hasUrination: false, stool: null, voids: [voidRecord] })).toBe('both')
   })
 })
 
@@ -70,7 +95,9 @@ describe('trendableGroups', () => {
 
 describe('trendSeries', () => {
   it('returns one point per day with a band only when the baseline exists', () => {
-    const pts = trendSeries(ds, M.dayUrineVolume)
+    // the median void volume: the day total is absent on most sample days, because the device
+    // reports no volume for a urination in a visit with stool (F1)
+    const pts = trendSeries(ds, M.dayMedianVoid)
     expect(pts).toHaveLength(ds.days.length)
     const early = pts[0]
     expect(early?.lo).toBeNull()

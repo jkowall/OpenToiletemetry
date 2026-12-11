@@ -90,8 +90,8 @@ Three tiers. The red-team pass cut roughly a third of the candidate list as nume
 | `urine.volume` | particle budget, bowl level, tint strength |
 | `urine.flow.avg`, `urine.flow.max` | duration and the $Q(t)$ emission envelope |
 | $Q(t) / A_{eff}$ | exit speed, so the arc reach breathes with flow |
-| `urine.color.avg` | stream and bowl tint |
-| `active-time.pee` minus $T_Q$ | pauses between flow lobes |
+| `urine.color.avg` | stream and bowl tint; the event carries up to 64 measured samples so the stream colour can follow the series |
+| `active-time.pee` minus $T_Q / 0.91$ | gaps between flow lobes, only when the excess is over 15% of the expected active time (the device's usual onset and tail time, about 9% of active time, is never drawn as a gap) |
 | `bss` | body preset: type 1 pellets free-fall, 2 lumpy capsule, 3-4 a soft log that docks (it is longer than the drop height), 5 soft blobs, 6-7 a fluid emitter |
 | `poo.diameter`, `poo.volume` | segment width and total length |
 | `poo.buoyancy` | per-piece density (sinks, floats, or alternates) |

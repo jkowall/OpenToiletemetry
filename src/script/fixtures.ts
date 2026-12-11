@@ -2,12 +2,16 @@
  * Hand-written fixture sessions for the compiler, the solvers and the UI.
  *
  * Entirely synthetic: no real ids, names or readings. Three sessions cover the main
- * replay paths:
+ * replay paths, in the API shape the real account produces (every row but colour at
+ * startTime, the three active-time rows with '0' for an absent activity, colour as a series
+ * inside the visit):
  *
  *  1. a standing void with measured flow (420 mL);
- *  2. a seated combined session: a void without a flow series, then a Bristol 4
- *     medium/medium sinking stool in 2 evacuations with 3 paper uses;
- *  3. Bristol 1 pellets, small, floating, after a long wait for the first evacuation.
+ *  2. a seated combined session: a urination with no volume or flow (the device reports
+ *     neither in a visit with stool, F1), then a Bristol 4 medium/medium sinking stool in
+ *     2 evacuations with 3 paper uses;
+ *  3. Bristol 1 pellets, small, floating, after a long wait for the first evacuation, with
+ *     the device's Bristol type.
  *
  * FIXTURE_REGISTRY is a stand-in for the registry built by src/derive, limited to the
  * void-scope and session-scope ids. It exists so this module can be tested alone; the
@@ -242,6 +246,20 @@ function stoolLength(stool: StoolRecord): MetricValue {
   return { v: mass.mid * perGram, lo: mass.lo * perGram, hi: mass.hi * perGram }
 }
 
+/**
+ * The input derive would name for the chosen Bristol type (normalise.ts bristolFact:
+ * scores.bristolStoolScale, then user-input.bss, then bss). A fixture's bristolSource must
+ * match the rows it carries, so its provenance is one derive could produce.
+ */
+function bristolSrc(stool: StoolRecord | null): Partial<MetricValue> {
+  switch (stool?.bristolSource) {
+    case 'score': return { src: 'scores.bristolStoolScale' }
+    case 'user': return { src: 'user-input.bss' }
+    case 'device': return { src: 'bss' }
+    default: return {}
+  }
+}
+
 function sessionMetrics(s: SessionFacts): Record<string, MetricValue> {
   const stool = s.stool
   const noStool = 'no stool in this session'
@@ -256,7 +274,7 @@ function sessionMetrics(s: SessionFacts): Record<string, MetricValue> {
     [M.throneGutHealth]: value(s.scores.gutHealthScore ?? null, 'score not present'),
     [M.throneHydration]: value(s.scores.hydrationScore ?? null, 'score not present'),
     [M.throneBathroomHabits]: value(s.scores.bathroomHabitsScore ?? null, 'score not present'),
-    [M.stoolBristol]: value(stool?.bristol ?? null, noStool),
+    [M.stoolBristol]: value(stool?.bristol ?? null, noStool, bristolSrc(stool)),
     [M.stoolBuoyancy]: value(stool?.buoyancy ?? null, noStool, { src: 'poo.buoyancy' }),
     [M.stoolDiameterClass]: value(stool?.diameter ?? null, noStool, { src: 'poo.diameter' }),
     [M.stoolVolumeClass]: value(stool?.volume ?? null, noStool, { src: 'poo.volume' }),
@@ -303,6 +321,12 @@ function row(series: string, timestamp: string, v: string): { series: string; ti
   return { series, timestamp, value: v }
 }
 
+/** A within-void colour series (F3): `n` rows of one colour, one second apart from `firstIso`. */
+function colourRows(firstIso: string, n: number, hex: string): Array<{ series: string; timestamp: string; value: string }> {
+  const first = Date.parse(firstIso)
+  return Array.from({ length: n }, (_, k) => row('urine.color.avg', new Date(first + k * 1000).toISOString(), hex))
+}
+
 /** 1. Standing void with measured flow: 420 mL at 14 mL/s average, 22.4 mL/s peak, so T = 30 s. */
 function standingVoid(): DerivedSession {
   const id = 'fixture-standing-void'
@@ -340,6 +364,7 @@ function standingVoid(): DerivedSession {
           osmolality: 540,
           colorHex: '#e3cf63',
           flowAvailable: true,
+          avgFlowAvailable: true,
         },
         BODY_MASS_KG,
       ),
@@ -355,24 +380,27 @@ function standingVoid(): DerivedSession {
       'urine.flow.avg': [row('urine.flow.avg', start, '14')],
       'urine.flow.max': [row('urine.flow.max', start, '22.4')],
       'active-time.pee': [row('active-time.pee', start, '31500000')],
+      'active-time.poo': [row('active-time.poo', start, '0')],
       'active-time.total': [row('active-time.total', start, '31500000')],
       'urine.osmolality.max-estimate': [row('urine.osmolality.max-estimate', start, '540')],
-      'urine.color.avg': [row('urine.color.avg', start, '#E3CF63')],
+      'urine.color.avg': colourRows('2026-03-02T07:14:12.250Z', 24, '#e3cf63'),
       hydration: [row('hydration', start, '72')],
     },
   }
 }
 
 /**
- * 2. Seated combined session. The void has a volume and an active time but no flow
- * series, so its curve uses the default shape. The stool timing is fully measured.
+ * 2. Seated combined session. The urination has an active time, osmolality and colour but no
+ * volume and no flow: the real account never reports them in a visit with stool (F1), so
+ * the replay captions the urination instead of drawing a stream. The stool timing is fully
+ * measured.
  */
 function seatedCombined(): DerivedSession {
   const id = 'fixture-seated-combined'
   const start = '2026-03-03T06:48:20Z'
   const stool: StoolRecord = {
     bristol: 4,
-    bristolSource: 'device',
+    bristolSource: 'score',
     buoyancy: 'sinking',
     diameter: 'medium',
     volume: 'medium',
@@ -411,13 +439,14 @@ function seatedCombined(): DerivedSession {
         {
           index: 0,
           t: null,
-          volumeMl: 260,
+          volumeMl: null,
           qAvgMlS: null,
           qMaxMlS: null,
           activeS: 21.5,
           osmolality: 610,
           colorHex: '#d9bf4f',
           flowAvailable: false,
+          avgFlowAvailable: false,
         },
         BODY_MASS_KG,
       ),
@@ -429,12 +458,12 @@ function seatedCombined(): DerivedSession {
     lateUpdate: false,
     updated: '2026-03-03T06:53:00Z',
     rawSeries: {
-      'urine.volume': [row('urine.volume', start, '260')],
       'active-time.pee': [row('active-time.pee', start, '21500000')],
       'active-time.poo': [row('active-time.poo', start, '14200000')],
       'active-time.total': [row('active-time.total', start, '35700000')],
       'urine.osmolality.max-estimate': [row('urine.osmolality.max-estimate', start, '610')],
-      'urine.color.avg': [row('urine.color.avg', start, '#d9bf4f')],
+      'urine.color.avg': colourRows('2026-03-03T06:48:31.500Z', 20, '#d9bf4f'),
+      hydration: [row('hydration', start, '64')],
       bss: [row('bss', start, '4')],
       'poo.buoyancy': [row('poo.buoyancy', start, 'sinking')],
       'poo.diameter': [row('poo.diameter', start, 'medium')],
@@ -445,14 +474,17 @@ function seatedCombined(): DerivedSession {
 
 /**
  * 3. Bristol 1 pellets, small, floating, after a wait of more than five minutes. The
- * modeled column would take about 100 s at the central speed, so the 20 s cap applies.
+ * modeled column would take about 100 s at the central speed, so the 20 s cap applies. The
+ * Bristol type comes from the vendor score, which derive prefers over the device's bss row
+ * (normalise.ts bristolFact); the two agree, as on the real account, which sends no
+ * user-input.bss (F10).
  */
 function pelletsFloating(): DerivedSession {
   const id = 'fixture-pellets-floating'
   const start = '2026-03-04T19:02:10Z'
   const stool: StoolRecord = {
     bristol: 1,
-    bristolSource: 'user',
+    bristolSource: 'score',
     buoyancy: 'floating',
     diameter: 'small',
     volume: 'small',
@@ -493,10 +525,11 @@ function pelletsFloating(): DerivedSession {
     lateUpdate: false,
     updated: '2026-03-04T19:10:00Z',
     rawSeries: {
-      'user-input.bss': [row('user-input.bss', start, '1')],
+      bss: [row('bss', start, '1')],
       'poo.buoyancy': [row('poo.buoyancy', start, 'floating')],
       'poo.diameter': [row('poo.diameter', start, 'small')],
       'poo.volume': [row('poo.volume', start, 'small')],
+      'active-time.pee': [row('active-time.pee', start, '0')],
       'active-time.poo': [row('active-time.poo', start, '22000000')],
       'active-time.total': [row('active-time.total', start, '22000000')],
     },

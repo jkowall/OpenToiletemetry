@@ -145,8 +145,15 @@ describe('UrineEvent.timing and UrineEvent.avgFlowSource', () => {
       for (const ev of events) {
         expect(['delivered', 'as-end', 'fitted', 'none']).toContain(ev.timing)
         expect(['measured', 'active-time', 'default']).toContain(ev.avgFlowSource)
-        if (ev.avgFlowSource === 'measured') expect(ev.flowMeasured || ev.t1 - ev.t0 >= MAX_VOID_DRAWN_S - 1e-9).toBe(true)
-        else expect(ev.flowMeasured).toBe(false)
+        expect(['measured', 'modeled']).toContain(ev.peakFlowSource)
+        expect(typeof ev.capped).toBe('boolean')
+        // capped means drawn faster within the bound, so the event fills it exactly
+        if (ev.capped) expect(ev.t1 - ev.t0).toBeCloseTo(MAX_VOID_DRAWN_S, 9)
+        // a measured average is drawn as measured unless the peak is modeled (F2: an
+        // average without a peak) or the void is capped; flowMeasured is the measured pair
+        if (ev.avgFlowSource === 'measured') expect(ev.flowMeasured || ev.capped || ev.peakFlowSource === 'modeled').toBe(true)
+        else expect([ev.flowMeasured, ev.peakFlowSource]).toEqual([false, 'modeled'])
+        expect(ev.flowMeasured).toBe(ev.avgFlowSource === 'measured' && ev.peakFlowSource === 'measured' && !ev.capped)
         const v = session.voids.find((x) => x.index === ev.voidIndex)!
         if (typeof v.t !== 'string' || !Number.isFinite(Date.parse(v.t))) expect(ev.timing).toBe('none')
         seen.add(`${ev.timing}/${ev.avgFlowSource}`)

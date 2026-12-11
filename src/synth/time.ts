@@ -113,3 +113,21 @@ export function weekdayOf(date: string): number {
 export function isoSeconds(utcMs: number): string {
   return new Date(Math.round(utcMs / 1000) * 1000).toISOString().replace('.000Z', 'Z')
 }
+
+/** Fractional-second digits of a wire timestamp. The real API sends 0, 3 or 6. */
+export type WireDigits = 0 | 3 | 6
+
+/**
+ * RFC 3339 UTC with a Z suffix and 0, 3 or 6 fractional digits, the way the real API writes
+ * timestamps. `utcMs` is a whole number of milliseconds; with 6 digits, `micros` (0 to 999)
+ * fills the three digits below the millisecond. With 0 digits the fraction is dropped, so the
+ * caller passes a whole second there.
+ */
+export function isoWire(utcMs: number, digits: WireDigits, micros = 0): string {
+  const iso = new Date(Math.floor(utcMs)).toISOString() // YYYY-MM-DDTHH:MM:SS.mmmZ
+  const base = iso.slice(0, 19)
+  if (digits === 0) return `${base}Z`
+  const milli = iso.slice(20, 23)
+  if (digits === 3) return `${base}.${milli}Z`
+  return `${base}.${milli}${String(Math.max(0, Math.min(999, Math.floor(micros)))).padStart(3, '0')}Z`
+}

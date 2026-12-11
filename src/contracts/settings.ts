@@ -55,9 +55,13 @@ export interface Settings {
   /** Drives the modeled urethral exit area (Yang 2014 scaling). */
   bodyMassKg: number
   /**
-   * 'auto' resolves per session: seated when the session has stool; otherwise standing
-   * when any void has flowAvailable (Throne senses flow on stand-to-pee visits only);
-   * otherwise seated.
+   * 'auto' resolves per session: seated when the session has stool (isStoolSession in
+   * src/contracts/derived.ts: a record holding only timing, such as the zero
+   * active-time.poo row the API sends on nearly every visit, is not a stool); seated when
+   * the record did not come from the device (APP_IMAGE, MANUAL or an unrecognised type:
+   * posture assumed); otherwise standing when any void has a usable average flow
+   * (avgFlowAvailable: an average without a peak counts; Throne reports flow on pee-only
+   * visits only); otherwise seated.
    */
   posture: 'auto' | 'standing' | 'seated'
   /** Seat/rim to water surface, cm. Typical 14 to 15. */

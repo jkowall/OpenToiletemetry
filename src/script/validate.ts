@@ -20,6 +20,7 @@ import type {
   StoolEvent,
   UrineEvent,
 } from '../contracts/script.ts'
+import { MAX_COLOR_SAMPLES } from '../contracts/derived.ts'
 import { fnv1a32, realTimeAt } from '../contracts/emission.ts'
 import { BRISTOL_PRESET } from '../contracts/models.ts'
 import { MAX_STOOL_EVENT_S } from './constants.ts'
@@ -154,6 +155,40 @@ function checkCurveShape(curve: readonly CurvePoint[], name: string, what: strin
 
 const URINE_TIMINGS: readonly NonNullable<UrineEvent['timing']>[] = ['delivered', 'as-end', 'fitted', 'none']
 const AVG_FLOW_SOURCES: readonly NonNullable<UrineEvent['avgFlowSource']>[] = ['measured', 'active-time', 'default']
+const PEAK_FLOW_SOURCES: readonly NonNullable<UrineEvent['peakFlowSource']>[] = ['measured', 'modeled']
+
+/**
+ * UrineEvent.colorSamples: at most MAX_COLOR_SAMPLES measured '#rrggbb' samples inside
+ * the event, offsets non-decreasing; none when the colour is the default.
+ */
+function checkColorSamples(ev: UrineEvent, what: string, out: string[]): void {
+  const samples = ev.colorSamples
+  if (!Array.isArray(samples)) {
+    out.push(`${what}: colorSamples is not an array`)
+    return
+  }
+  if (samples.length > MAX_COLOR_SAMPLES) out.push(`${what}: more than ${MAX_COLOR_SAMPLES} colorSamples`)
+  if (samples.length > 0 && ev.colorMeasured !== true) out.push(`${what}: colorSamples on a colour that is not measured`)
+  const lengthS = ev.t1 - ev.t0
+  let previous = -Infinity
+  samples.forEach((sample, i) => {
+    const ok =
+      sample !== null &&
+      typeof sample === 'object' &&
+      finite(sample.offsetS) &&
+      sample.offsetS >= 0 &&
+      sample.offsetS <= lengthS + 1e-9 &&
+      typeof sample.hex === 'string' &&
+      HEX_RE.test(sample.hex) &&
+      sample.kind === 'measured'
+    if (!ok) {
+      out.push(`${what}: colorSamples[${i}] is not a measured '#rrggbb' sample inside the event`)
+      return
+    }
+    if (sample.offsetS < previous) out.push(`${what}: colorSamples are not in time order at ${i}`)
+    previous = sample.offsetS
+  })
+}
 
 function checkUrine(script: FlushScript, ev: UrineEvent, what: string, out: string[]): void {
   if (!(ev.t1 > ev.t0)) out.push(`${what}: t1 is not after t0`)
@@ -172,6 +207,20 @@ function checkUrine(script: FlushScript, ev: UrineEvent, what: string, out: stri
   if (ev.avgFlowSource !== undefined && ev.avgFlowSource !== 'measured' && ev.flowMeasured === true) {
     out.push(`${what}: flowMeasured is true but the average flow is not a device value`)
   }
+  if (ev.peakFlowSource !== undefined && !PEAK_FLOW_SOURCES.includes(ev.peakFlowSource)) {
+    out.push(`${what}: peakFlowSource '${String(ev.peakFlowSource)}' is not one of ${PEAK_FLOW_SOURCES.join(', ')}`)
+  }
+  if (ev.peakFlowSource === 'modeled' && ev.flowMeasured === true) {
+    out.push(`${what}: flowMeasured is true but the peak flow is modeled`)
+  }
+  if (ev.peakFlowSource === 'measured' && ev.avgFlowSource !== undefined && ev.avgFlowSource !== 'measured') {
+    out.push(`${what}: the peak flow is measured but the average flow is not`)
+  }
+  if (ev.capped !== undefined && typeof ev.capped !== 'boolean') out.push(`${what}: capped is not a boolean`)
+  if (ev.capped === true && ev.flowMeasured === true) {
+    out.push(`${what}: flowMeasured is true but the void is drawn faster than measured (capped)`)
+  }
+  if (ev.colorSamples !== undefined) checkColorSamples(ev, what, out)
   if (checkCurveShape(ev.curve, 'curve', what, out)) {
     const first = ev.curve[0]!
     const last = ev.curve[ev.curve.length - 1]!

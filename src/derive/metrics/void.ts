@@ -8,12 +8,32 @@ import {
 } from '../../contracts/models.ts'
 import { THRONE_SERIES as S } from '../../contracts/throne.ts'
 import type { MetricValue } from '../../contracts/derived.ts'
-import { hexToLab } from '../color.ts'
 import { fromNumberFact, none, num } from '../values.ts'
 import { BRAY_2016, CIE_LAB, ICS_TERMINOLOGY_2002, YANG_2014 } from './citations.ts'
 import { NEEDS_DATASET_REASON, defineMetric, type MetricEntry, type VoidInput } from './types.ts'
 
 const FLOW_UNAVAILABLE = 'flow not available (needs urine.flow.avg > 0, urine.flow.max > 0 and avg <= max)'
+
+/**
+ * The reason of a metric that needs only the average flow (flow time, intermittency, mean
+ * exit speed). About 18% of real flow voids carry urine.flow.avg without urine.flow.max
+ * (F2); those metrics do not use the peak, so a missing peak does not null them.
+ */
+const AVG_FLOW_UNAVAILABLE =
+  'average flow not available (needs urine.flow.avg > 0, and avg <= urine.flow.max when max is present)'
+
+/**
+ * The reason of a metric that needs the average AND peak pair. When the average is usable
+ * and only the peak is missing, the reason is the peak's own ("urine.flow.max not
+ * present", or why its rows were not usable), so a measured average is never described as
+ * unusable.
+ */
+function pairReason(input: VoidInput): string {
+  const r = input.record
+  if (!r.avgFlowAvailable || r.qMaxMlS !== null) return FLOW_UNAVAILABLE
+  const why = input.facts.qMaxMlS.reason ?? 'urine.flow.max not present'
+  return `${why} (the average flow alone does not give the peak)`
+}
 
 /**
  * Tolerance of the intermittency proxy: the flow time may exceed the detected active time
@@ -65,7 +85,7 @@ export const FLOW_TIME_UNDERFLOW =
  * 0), and a positive volume whose quotient converts to 0 is not a measured zero.
  */
 function flowTime(r: VoidInput['record']): { value: number } | { reason: string } {
-  if (!r.flowAvailable || r.qAvgMlS === null) return { reason: FLOW_UNAVAILABLE }
+  if (!r.avgFlowAvailable || r.qAvgMlS === null) return { reason: AVG_FLOW_UNAVAILABLE }
   if (r.volumeMl === null) return { reason: 'urine.volume not present' }
   if (!(r.volumeMl > 0)) return { reason: 'urine.volume is not greater than 0' }
   const t = r.volumeMl / r.qAvgMlS
@@ -74,15 +94,23 @@ function flowTime(r: VoidInput['record']): { value: number } | { reason: string 
   return { value: t }
 }
 
-function exitVelocity(flow: number | null, input: VoidInput): MetricValue {
-  if (!input.record.flowAvailable || flow === null) return none(FLOW_UNAVAILABLE)
+/**
+ * Modeled exit speed at `which` flow. The peak variant needs the pair (flowAvailable); the
+ * mean variant needs only a usable average (avgFlowAvailable).
+ */
+function exitVelocity(which: 'peak' | 'mean', input: VoidInput): MetricValue {
+  const r = input.record
+  const usable = which === 'peak' ? r.flowAvailable : r.avgFlowAvailable
+  const flow = which === 'peak' ? r.qMaxMlS : r.qAvgMlS
+  const reason = which === 'peak' ? pairReason(input) : AVG_FLOW_UNAVAILABLE
+  if (!usable || flow === null) return none(reason)
   const mass = input.bodyMassKg
   if (!Number.isFinite(mass) || mass <= 0) return none('settings.bodyMassKg must be a positive number')
   const mid = exitSpeedMS(flow, exitAreaMm2(mass, URETHRA_ALPHA.mid))
   // a smaller flowing fraction gives a smaller area and so a faster jet
   const lo = exitSpeedMS(flow, exitAreaMm2(mass, URETHRA_ALPHA.hi))
   const hi = exitSpeedMS(flow, exitAreaMm2(mass, URETHRA_ALPHA.lo))
-  return num(mid, FLOW_UNAVAILABLE, { lo, hi })
+  return num(mid, reason, { lo, hi })
 }
 
 export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
@@ -179,17 +207,17 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
       valueType: 'number',
       trendable: true,
       description:
-        'CIELAB b* of the reported average urine colour: higher is more yellow. A descriptive colour coordinate only.',
-      formula: 'hex to sRGB to linear RGB to XYZ (D65) to CIELAB; take $b^*$',
+        'CIELAB b* of the void urine colour: higher is more yellow. urine.color.avg is a series of colour samples taken during the visit, assigned to the void by time window; b* is read from the per-channel CIELAB median of the valid samples, so it need not match any single sample. A descriptive colour coordinate only.',
+      formula:
+        'each valid `urine.color.avg` sample: hex to sRGB to linear RGB to XYZ (D65) to CIELAB; per-channel median of $L^*$, $a^*$, $b^*$ over the samples in the void window; take $b^*$ of the median',
       inputs: [S.urineColor],
-      guard: 'urine.color.avg present and a valid hex colour',
+      guard: 'at least one valid urine.color.avg sample in the void window',
       citation: CIE_LAB,
     },
     (i) => {
-      const hex = i.facts.colorHex
-      if (hex.value === null) return none(hex.reason ?? 'urine.color.avg not present')
-      const lab = hexToLab(hex.value)
-      return lab === null ? none('urine.color.avg is not a valid colour') : num(lab.b, 'b* not computable')
+      const lab = i.facts.colorLab
+      if (lab.value === null) return none(lab.reason ?? 'urine.color.avg not present')
+      return num(lab.value.b, 'b* not computable', lab.src === undefined ? {} : { src: lab.src })
     },
   ),
   defineMetric<VoidInput>(
@@ -204,7 +232,8 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
       description: 'Time over which measurable flow occurs, implied by volume and average flow.',
       formula: '$T_Q = V / Q_{avg}$',
       inputs: [M.urineVolume, M.urineFlowAvg],
-      guard: 'flow available, V > 0, and a quotient that is a finite number greater than 0',
+      guard:
+        'average flow available (urine.flow.avg > 0, and <= urine.flow.max when max is present; the peak is not needed), V > 0, and a quotient that is a finite number greater than 0',
       citation: ICS_TERMINOLOGY_2002,
     },
     (i) => {
@@ -225,11 +254,11 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
         'Ratio of average to peak flow. Near 1 is a flat, plateau-like stream; lower values mean a more peaked stream.',
       formula: '$S = Q_{avg} / Q_{max}$',
       inputs: [M.urineFlowAvg, M.urineFlowMax],
-      guard: 'flow available and 0 < S <= 1',
+      guard: 'flow available (average and peak) and 0 < S <= 1',
     },
     (i) => {
       const r = i.record
-      if (!r.flowAvailable || r.qAvgMlS === null || r.qMaxMlS === null) return none(FLOW_UNAVAILABLE)
+      if (!r.flowAvailable || r.qAvgMlS === null || r.qMaxMlS === null) return none(pairReason(i))
       const s = r.qAvgMlS / r.qMaxMlS
       // flowAvailable guarantees 0 < Qavg <= Qmax, so a quotient of 0 is an underflow
       if (s === 0) return none('shape factor is too small to represent (a nonzero ratio that converts to zero)')
@@ -246,7 +275,7 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
       scope: 'void',
       valueType: 'number',
       trendable: true,
-      description: `An intermittency proxy: the share of the detected urination time that the flow time (volume / average flow) does not account for, such as pauses, dribble and start-up. It is computed from three summary numbers, not from a flow curve, so it does not count interruptions. A flow time up to ${INTERMITTENCY_TOLERANCE * 100}% longer than the detected time is within the timing tolerance of the inputs and is clipped to 0, so a 0 means "no pause time detectable", not a proven continuous stream.`,
+      description: `An intermittency proxy: the share of the detected urination time that the flow time (volume / average flow) does not account for, such as pauses, dribble and start-up. It is computed from three summary numbers, not from a flow curve, so it does not count interruptions. A flow time up to ${INTERMITTENCY_TOLERANCE * 100}% longer than the detected time is within the timing tolerance of the inputs and is clipped to 0, so a 0 means "no pause time detectable", not a proven continuous stream. On the one real account checked so far, a continuous void reads about 0.09 (flow time is about 0.91 of the detected time) because of the device's onset and tail detection, so values near 0.09 are device overhead, not pauses.`,
       formula: `$1 - T_Q / T_{active}$, clipped to 0 when $T_{active} < T_Q \\le ${1 + INTERMITTENCY_TOLERANCE}\\,T_{active}$`,
       inputs: [M.urineFlowTime, M.urineActiveTime],
       guard: `flow time and active time available, active time > 0; null when the flow time exceeds ${1 + INTERMITTENCY_TOLERANCE} x the active time (compared with a relative floating-point tolerance of ${BOUNDARY_REL_EPS}, so an exact ${INTERMITTENCY_TOLERANCE * 100}% overrun clips to 0)`,
@@ -280,8 +309,8 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
       scope: 'void',
       valueType: 'number',
       trendable: false,
-      description: `1 when the void can enter the personal peak-flow fit (flow available and at least ${MIN_VALID_VOID_ML} mL), else 0. The fit is adapted from Bray et al.; the ${MIN_VALID_VOID_ML} mL cutoff is this project's eligibility rule.`,
-      formula: `1 when flow available and $V \\ge ${MIN_VALID_VOID_ML}$ mL, else 0`,
+      description: `1 when the void can enter the personal peak-flow fit (average and peak flow available and at least ${MIN_VALID_VOID_ML} mL), else 0. The fit is adapted from Bray et al.; the ${MIN_VALID_VOID_ML} mL cutoff is this project's eligibility rule.`,
+      formula: `1 when average and peak flow available and $V \\ge ${MIN_VALID_VOID_ML}$ mL, else 0`,
       inputs: [M.urineVolume, M.urineFlowAvg, M.urineFlowMax],
       guard: 'always',
       citation: BRAY_2016,
@@ -330,10 +359,10 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
         'Modeled jet speed at the urethral exit at peak flow, from an assumed exit area scaled by body mass. Not a measurement.',
       formula: '$Q_{max} / A_{eff}$, $A_{eff} = \\alpha \\pi D^2 / 4$, $D = 2.0 M^{0.39}$ mm; band over $\\alpha$',
       inputs: [M.urineFlowMax, 'settings.bodyMassKg'],
-      guard: 'flow available and body mass positive',
+      guard: 'flow available (average and peak) and body mass positive',
       citation: YANG_2014,
     },
-    (i) => exitVelocity(i.record.qMaxMlS, i),
+    (i) => exitVelocity('peak', i),
   ),
   defineMetric<VoidInput>(
     {
@@ -348,9 +377,9 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
         'Modeled jet speed at the urethral exit at average flow, from an assumed exit area scaled by body mass. Not a measurement.',
       formula: '$Q_{avg} / A_{eff}$, band over $\\alpha$',
       inputs: [M.urineFlowAvg, 'settings.bodyMassKg'],
-      guard: 'flow available and body mass positive',
+      guard: 'average flow available (the peak is not needed) and body mass positive',
       citation: YANG_2014,
     },
-    (i) => exitVelocity(i.record.qAvgMlS, i),
+    (i) => exitVelocity('mean', i),
   ),
 ]

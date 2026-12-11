@@ -5,6 +5,7 @@ import { awakeInterval, gapFlags, isCoverageOk } from './days.ts'
 import { DAY_TOTAL_IDS, OBSERVED_GAP } from './metrics/day.ts'
 import { derive } from './index.ts'
 import { effectiveSettings } from './settings.ts'
+import { realCombined, realNeither, realPeeOnly } from './real-shape.ts'
 import { UTC_SETTINGS, metric, rawSession } from './testing.ts'
 import { addDays, inClockWindow, localDayOf, localHourOf, localMinuteOf, resolveWallTime, zonedTimeToUtc } from './time.ts'
 
@@ -177,6 +178,7 @@ describe('coverage predicate', () => {
       daysWithSessions: 3,
       daysTotal: 5,
       flowCoverage: 0,
+      avgFlowCoverage: 0,
     })
   })
 })
@@ -249,5 +251,144 @@ describe('wall times and the awake interval on DST days', () => {
       // and the minute just before the start is night
       expect(inClockWindow(localMinuteOf(awake.start - 60_000, NY), s.sleepStartMin, s.sleepEndMin), `${day} before start`).toBe(true)
     }
+  })
+})
+
+describe('zero-valued activity rows are not voids (F5, F11)', () => {
+  const at = (iso: string) => Date.parse(iso)
+  const pee = (id: string, iso: string) => realPeeOnly({ id, startMs: at(iso), volumeMl: 250 })
+  const neither = (id: string, iso: string) => realNeither({ id, startMs: at(iso) })
+  // a session on the next day, so the day under test is not the last day (never covered)
+  const next = rawSession({ id: 'next-day', startTime: '2026-12-02T12:00:00Z' })
+
+  it('3 real voids plus 2 zero-only sessions: 3 voids, not covered, no void count', () => {
+    const ds = derive(
+      [
+        pee('p09', '2026-12-01T09:00:00Z'),
+        neither('n11', '2026-12-01T11:00:00Z'),
+        pee('p13', '2026-12-01T13:00:00Z'),
+        neither('n16', '2026-12-01T16:00:00Z'),
+        pee('p20', '2026-12-01T20:00:00Z'),
+        next,
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const d = ds.days[0]!
+    expect(d.sessionCount).toBe(5)
+    expect(d.voidCount).toBe(3)
+    expect(d.stoolCount).toBe(0)
+    // the 7 h gap from 13:00 to 20:00 stands: the zero-only sessions used to close it
+    expect(d.coverageOk).toBe(false)
+    expect(d.metrics[M.dayVoidCount]!.v).toBeNull()
+    expect(d.metrics[M.dayVoidCount]!.reason).toBeTruthy()
+  })
+
+  it('4 measured voids plus a zero-only session: void count 4 and a day volume', () => {
+    const ds = derive(
+      [
+        pee('p08', '2026-12-01T08:00:00Z'),
+        pee('p12', '2026-12-01T12:00:00Z'),
+        neither('n14', '2026-12-01T14:00:00Z'),
+        pee('p16', '2026-12-01T16:00:00Z'),
+        pee('p20', '2026-12-01T20:00:00Z'),
+        next,
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const d = ds.days[0]!
+    expect(d.voidCount).toBe(4)
+    expect(d.coverageOk).toBe(true)
+    expect(d.metrics[M.dayVoidCount]).toEqual({ v: 4 })
+    // a phantom void with no volume used to make this null ("1 of 5 voids have no volume")
+    expect(d.metrics[M.dayUrineVolume]).toEqual({ v: 1000 })
+  })
+})
+
+describe('daily volume with combined visits names the cause (F1, H8)', () => {
+  const at = (iso: string) => Date.parse(iso)
+  const pee = (id: string, iso: string) => realPeeOnly({ id, startMs: at(iso), volumeMl: 300 })
+  const combined = (id: string, iso: string) => realCombined({ id, startMs: at(iso) })
+  const next = rawSession({ id: 'next-day', startTime: '2026-12-02T12:00:00Z' })
+
+  it('3 pee voids of 300 mL plus 1 combined visit: null, and the reason names the visit with stool', () => {
+    const ds = derive(
+      [pee('p08', '2026-12-01T08:00:00Z'), combined('c12', '2026-12-01T12:00:00Z'), pee('p16', '2026-12-01T16:00:00Z'), pee('p20', '2026-12-01T20:00:00Z'), next],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const d = ds.days[0]!
+    expect(d.voidCount).toBe(4)
+    expect(d.coverageOk).toBe(true)
+    // complete or absent: never the 900 mL partial sum
+    expect(d.metrics[M.dayUrineVolume]).toEqual({
+      v: null,
+      reason: '1 of 4 voids is in a session with stool (the device reports no volume there)',
+    })
+    // the combined visit's own void says the same, instead of a bare "not present"
+    const c = ds.sessions.find((x) => x.id === 'c12')!
+    expect(c.voids[0]!.metrics[M.urineVolume]).toEqual({
+      v: null,
+      reason: 'urine.volume not present: the device does not report volume when stool is present',
+    })
+  })
+
+  it('splits the reason when voids lack a volume for both causes', () => {
+    const noVolume = rawSession({
+      id: 'x14',
+      startTime: '2026-12-01T14:00:00Z',
+      endTime: '2026-12-01T14:01:00Z',
+      hasUrination: true,
+      metrics: [metric('urine.volume', '-5', '2026-12-01T14:00:00Z')],
+    })
+    const ds = derive(
+      [
+        pee('p08', '2026-12-01T08:00:00Z'),
+        combined('c10', '2026-12-01T10:00:00Z'),
+        combined('c12', '2026-12-01T12:00:00Z'),
+        noVolume,
+        pee('p18', '2026-12-01T18:00:00Z'),
+        next,
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const d = ds.days[0]!
+    expect(d.coverageOk).toBe(true)
+    expect(d.metrics[M.dayUrineVolume]).toEqual({
+      v: null,
+      reason: '2 of 5 voids are in sessions with stool (the device reports no volume there); 1 of 5 voids have no volume',
+    })
+  })
+
+  it('a combined visit with a supplied but rejected volume is not called a device omission', () => {
+    const rejected = combined('c12', '2026-12-01T12:00:00Z')
+    rejected.metrics = [...(rejected.metrics ?? []), metric('urine.volume', '-5', '2026-12-01T12:00:00Z')]
+    const ds = derive(
+      [pee('p08', '2026-12-01T08:00:00Z'), rejected, pee('p16', '2026-12-01T16:00:00Z'), pee('p20', '2026-12-01T20:00:00Z'), next],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const c = ds.sessions.find((x) => x.id === 'c12')!
+    expect(c.voids[0]!.metrics[M.urineVolume]!.v).toBeNull()
+    expect(c.voids[0]!.metrics[M.urineVolume]!.reason).not.toContain('does not report')
+    expect(ds.days[0]!.metrics[M.dayUrineVolume]).toEqual({ v: null, reason: '1 of 4 voids have no volume' })
+  })
+
+  it('a void without volume in a pee-only session keeps the plain reason', () => {
+    const ds = derive(
+      [
+        pee('p08', '2026-12-01T08:00:00Z'),
+        rawSession({ id: 'u12', startTime: '2026-12-01T12:00:00Z', hasUrination: true, metrics: [] }),
+        pee('p16', '2026-12-01T16:00:00Z'),
+        pee('p20', '2026-12-01T20:00:00Z'),
+        next,
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    expect(ds.days[0]!.metrics[M.dayUrineVolume]).toEqual({ v: null, reason: '1 of 4 voids have no volume' })
+    expect(ds.sessions.find((x) => x.id === 'u12')!.voids[0]!.metrics[M.urineVolume]).toEqual({ v: null, reason: 'urine.volume not present' })
   })
 })

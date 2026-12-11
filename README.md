@@ -18,7 +18,7 @@ Every number is labelled **measured**, **derived** or **modeled**. Modeled regis
 
 ## What you get beyond the app
 
-- **Per-void flow analysis.** Flow time ($V / Q_{avg}$), shape factor ($Q_{avg} / Q_{max}$), a flow intermittency proxy, and a personal volume-corrected peak-flow fit (adapted from Bray et al., not their method) with its confidence band, so a big void and a small void are compared fairly.
+- **Per-void flow analysis.** Flow time ($V / Q_{avg}$), shape factor ($Q_{avg} / Q_{max}$), an intermittency proxy (the share of the device's active time that flow time does not cover; the device's usual onset and tail detection keeps it near 0.09 on a continuous void, so it is a timing ratio, not a count of interruptions), and a personal volume-corrected peak-flow fit (adapted from Bray et al., not their method) with its confidence band, so a big void and a small void are compared fairly.
 - **Personal baselines, not population norms.** Rolling 28-day median and MAD for every trendable metric. No nomogram centiles, no "normal range" verdicts.
 - **Honest daily totals.** Each day total has its own eligibility rule, listed in [docs/METRICS.md](docs/METRICS.md). Urine volume, void count and night void count need the day to pass the coverage check; volume also needs every void to have a volume, and time on the toilet needs every session to have a known length. Session and stool counts are shown for any day outside an observed gap. A day inside an observed gap has no totals at all. A withheld total is `null` with a reason, never a smaller number or a 0 (see [FAQ](docs/FAQ.md)).
 - **Stool ledger.** Bristol distribution, rolling regularity and entropy, wipe index against your own history, time-to-first-evacuation z-score.
@@ -117,7 +117,7 @@ To regenerate the committed synthetic dataset (optional; it is deterministic and
    ```sh
    node bin/opentoiletemetry.js sync
    ```
-4. **Probe.** Prints a field-coverage report that tells you what your account actually returns, for example whether sit-down visits carry flow. It holds counts, formats, a month range, a coarse calendar-coverage band and quartiles of a flow and timing ratio; no individual measurement, id, tag or exact date. It is for you to read; it describes your own usage pattern, so do not paste it into a public [issue](https://github.com/jkowall/OpenToiletemetry/issues). To report an API-shape problem, name the fields and their types only. See [what it discloses](docs/PRIVACY.md#the-probe-report).
+4. **Probe.** Prints a field-coverage report that tells you what your account actually returns, for example how many urinations carry flow and volume, and whether those in visits that also contain stool ever do. It holds counts, formats, a month range, a coarse calendar-coverage band and quartiles of a flow and timing ratio; no individual measurement, id, tag or exact date. It is for you to read; it describes your own usage pattern, so do not paste it into a public [issue](https://github.com/jkowall/OpenToiletemetry/issues). To report an API-shape problem, name the fields and their types only. See [what it discloses](docs/PRIVACY.md#the-probe-report).
 
    ```sh
    node bin/opentoiletemetry.js probe
@@ -240,7 +240,7 @@ These shape what the tool can and cannot show.
 - **Reportedly one token at a time, with a one-year expiry.** This is reported behaviour; no primary source for it is in this repository. Revoke and recreate in the app if a token is lost; sync reports an authentication failure (exit code 2) when it is rejected.
 - **No flow curve.** The API gives average and peak flow, not flow over time. The replay's flow shape is a modeled reconstruction, labelled as such.
 - **Stool size is a class** (small, medium, large), not a measurement. Mass and length are modeled bands; loose stool (Bristol 6 to 7) has no modeled length.
-- **Urine flow is reportedly only sensed on standing voids.** Sit-down voids may have volume but no flow; those voids are excluded from flow metrics rather than guessed.
+- **No flow or volume when stool is present.** On the one real account checked so far, flow and volume arrive only on urination-only visits; a urination in a visit that also contains stool has colour, osmolality and active time but no volume and no flow. Those voids are left out of flow and volume metrics with that reason rather than guessed. About 18% of flow voids carry an average flow without a peak; the average is still used.
 - **Browsers cannot call the API directly** (no CORS), which is why sync is a local CLI and the token never reaches the page.
 
 More in [docs/FAQ.md](docs/FAQ.md).

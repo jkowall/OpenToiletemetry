@@ -20,12 +20,13 @@ The Personal API gives average and peak flow per void. It does not give flow ove
 
 ## Why do some voids have no flow?
 
-Two reasons, and the tool does not guess which one applies.
+Three reasons, each with its own stated reason in the dataset.
 
-- **Sit-down voids.** Throne's flow sensing is reportedly acoustic and reportedly works only on standing voids. A seated void may have a volume and no flow.
-- **Inconsistent values.** A void counts as having flow only when average flow is above zero, peak flow is above zero and average does not exceed peak. Anything else is treated as not available.
+- **A visit that also contains stool.** On the one real account checked so far, the device reports flow and volume only on urination-only visits. A urination in a visit with stool has colour, an osmolality estimate and active time, but no volume and no flow. Posture is not reported, so its role is unknown. The session view says so ("The device does not report flow or volume for urination in sessions with stool"), and a day with such a visit has no volume total.
+- **An average without a peak.** On the one real account checked so far, about 18% of flow voids carry `urine.flow.avg` without `urine.flow.max`. The average stays measured and usable: flow time, the intermittency proxy and the mean exit velocity use it. Only the metrics that need the peak (shape factor, peak exit velocity, the personal peak-flow fit) are left out, with the reason "urine.flow.max not present".
+- **Inconsistent values.** A void counts as having a usable pair only when average flow is above zero, peak flow is above zero and average does not exceed peak. An average alone counts when it is above zero. Anything else is treated as not available.
 
-Voids without flow still count toward volume and timing metrics. They are left out of flow time, shape factor, the intermittency proxy, the personal peak-flow fit and exit velocity, each with a stated reason. The `probe` command shows how common this is in your own data, and the derived dataset records the overall flow coverage.
+Voids without flow still count toward the void count and timing metrics, and toward volume when they have one. The `probe` command shows how common each case is in your own data, and the derived dataset records the overall flow coverage; the overview also shows it over visits without stool.
 
 ## Why are daily totals sometimes withheld?
 
@@ -59,13 +60,15 @@ The Bristol type is an ordinal scale (1 to 7), not a quantity. A median plus or 
 The replay needs each void on a timeline. When the API's void row has a timestamp, it is used as the start (the HUD shows nothing special). Otherwise the compiler marks the placement as modeled:
 
 - **no timestamp:** "not measured (modeled placement)";
-- **timestamp read as the end of the void:** the API does not document whether a void row's timestamp marks the start or the end of the void. If reading it as a start would run past the end of the session but reading it as an end fits, the compiler takes the end reading;
+- **timestamp read as the end of the void:** the API does not document whether a void row's timestamp marks the start or the end of the void. The one real account checked so far stamps every row except colour at the session start, so the start reading fits real data; if reading it as a start would still run past the end of the session but reading it as an end fits, the compiler takes the end reading;
 - **placed to fit the session:** neither reading fits (or the void would overlap the previous one), so it was moved to fit inside the session.
 
-None of these changes a measured value (volume, flows); only where the void sits on the replay clock. The `probe` command reports which reading the real data fits (answer f), so the rule can be settled from evidence. If the session length itself is unknown the replay clock says "not measured" and the events alone set the replay's length.
+None of these changes a measured value (volume, flows); only where the void sits on the replay clock. The `probe` command reports which reading the real data fits (answer f); on the account checked so far it is the start. If the session length itself is unknown the replay clock says "not measured" and the events alone set the replay's length.
 
 ## What does the replay show when something was not measured?
 
+- **A urination in a visit with stool.** There is no volume and no flow (see above), so no stream is drawn. The caption "Urination detected, volume not measured" lasts the measured active time.
+- **A void with an average flow and no peak.** "Average flow" is shown as measured. The peak reads "not measured (default shape)", and the drawn curve uses a default shape factor, labelled modeled.
 - **A void without device flow.** The readouts say "Average flow: not measured" and "Flow time: not measured". The rate the drawing uses is listed only in the event list, as "Drawn flow rate (replay input: volume / active time; not the average flow)", never under the average flow metric. When the replay also shortens a long void, that rate and the drawn duration are labelled as a capped model instead.
 - **A stool session without a recorded wrap-up, time to first or active evacuation.** The caption reads "<quantity> not measured; replay interval N s (time compressed) (modeled)", and the readout row is labelled "Replay interval", never "Wrap-up". It is a drawing choice with no band, so it never appears on a share card.
 - **The event list.** "In the water" follows the reported buoyancy class ("some float, some sink" for mixed). For Bristol type 1 the length is labelled "all pieces combined"; with several evacuations each one says "Length of this evacuation's pieces combined (1 of N evacuations)".

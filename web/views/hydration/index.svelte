@@ -7,6 +7,7 @@
   import EmptyState from '../../design/EmptyState.svelte'
   import Segmented from '../../design/Segmented.svelte'
   import { sessionCell } from '../../lib/table.ts'
+  import { NO_FLOW_WITH_STOOL } from '../../lib/coverage.ts'
   import { blockMedians, cell, colourSamples, countSeries, dailySignal, opticalReadings, signals } from './hydration.ts'
   import { plotColours, plotCounts, plotOptical, plotSignal } from './plots.ts'
 
@@ -70,7 +71,7 @@
       </div>
       <div class="daily">
         <ChartFrame title={selected.title} kind="derived" build={ctx => plotSignal(ctx, selected, series, dataset.epochs)}
-          summary={`${available.length} of ${series.length} days have a value (derived). ${missing ? 'Crosses mark gaps. The table gives the reason for each.' : 'Every day in this window has a value.'} ${selected.control === 'Volume' ? 'Daily volume requires adequate coverage and a volume for every recorded void.' : selected.control === 'Osmolality' ? 'Each day uses the available optical estimates (' + OSMOLALITY_UNIT_HEDGED + ').' : 'CIELAB b* computed from the colour of each recorded sample increases with yellowness.'} The dashed line is the median of the preceding 28 days. Shading spans two scaled median absolute deviations (derived).`}
+          summary={`${available.length} of ${series.length} days have a value (derived). ${missing ? 'Crosses mark gaps. The table gives the reason for each.' : 'Every day in this window has a value.'} ${selected.control === 'Volume' ? 'Daily volume requires adequate coverage and a volume for every recorded void. ' + NO_FLOW_WITH_STOOL + ' A day with a visit that has both stool and urination therefore has no volume total; when the day meets timing coverage, the table names that cause.' : selected.control === 'Osmolality' ? 'Each day uses the available optical estimates (' + OSMOLALITY_UNIT_HEDGED + ').' : 'CIELAB b* computed from the colour of each recorded sample increases with yellowness.'} The dashed line is the median of the preceding 28 days. Shading spans two scaled median absolute deviations (derived).`}
           headers={['Local day', `Daily value · ${selected.unit} (derived)`, 'Rolling median (derived)', 'Personal band (derived)']}
           rows={signalRows} />
       </div>

@@ -26,6 +26,7 @@ import { isStoolSession } from './metrics/types.ts'
 import { effectiveSettings } from './settings.ts'
 import { collectNumbers, generateSessions, rng } from './testing.ts'
 import { addDays } from './time.ts'
+import { generateSessions as generateSynthetic } from '../synth/generate.ts'
 
 const FIXTURE = fileURLToPath(new URL('../../fixtures/demo/sessions.json', import.meta.url))
 const ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url))
@@ -285,9 +286,18 @@ describe('derive over fixtures/demo/sessions.json', () => {
     const out = derive(withoutTotal, SETTINGS, OPTS)
     check(out, 'demo without active-time.total')
     expect(fromRows).toBeGreaterThan(500)
-    // the 35 demo visits with two volume rows and one active-time.pee row have no ratio
-    const multi = out.sessions.filter((x) => x.voids.length > 1)
-    expect(multi.length).toBeGreaterThan(20)
+    // the real account has at most one volume row a visit, so the demo has no double void;
+    // the generator's doubleVoidRate option makes visits with two volume rows and one
+    // active-time.pee row, and those have no ratio
+    const doubles = generateSynthetic({ seed: 20261209, days: 60, endDate: '2026-12-08', timezone: 'America/New_York', doubleVoidRate: 0.05 })
+    const multiOut = derive(
+      doubles.map((r) => ({ ...r, metrics: (r.metrics ?? []).filter((m) => m.series !== 'active-time.total') })),
+      SETTINGS,
+      OPTS,
+    )
+    check(multiOut, 'double voids without active-time.total')
+    const multi = multiOut.sessions.filter((x) => x.voids.length > 1)
+    expect(multi.length).toBeGreaterThan(10)
     for (const sess of multi) {
       expect(sess.rawSeries['active-time.pee'], sess.id).toHaveLength(1)
       expect(sess.metrics[M.dwellRatio]!.v, sess.id).toBeNull()
@@ -367,8 +377,8 @@ describe('derive over fixtures/demo/sessions.json', () => {
         expect(mv.kind, `${day.day} ${id}`).not.toBe('measured')
       }
     }
-    // a daily median really can be a value no observation has: 2026-06-30 holds types 4 and 3
-    const k = ds.days.findIndex((d) => d.day === '2026-06-30')
+    // a daily median really can be a value no observation has: 2026-06-20 holds types 3 and 4
+    const k = ds.days.findIndex((d) => d.day === '2026-06-20')
     expect(ds.baselines[M.stoolBristol]![k]!.value).toBe(3.5)
     for (const sess of ds.sessions) {
       const b = sess.metrics[M.stoolBristol]!.v
@@ -406,7 +416,7 @@ describe('derive over fixtures/demo/sessions.json', () => {
   })
 
   it('a null durationS propagates to the day total and to the lifetime total', () => {
-    const victim = raw.find((r) => r.id.startsWith('SE-71392cf3'))!
+    const victim = raw.find((r) => r.id.startsWith('SE-030cdcab'))!
     const broken = raw.map((r) => {
       if (r !== victim) return r
       const { bathroomHabits: _habits, ...rest } = r
@@ -442,10 +452,14 @@ describe('derive over fixtures/demo/sessions.json', () => {
     const byDay = new Map<string, typeof ds.sessions>()
     for (const sess of ds.sessions) byDay.set(sess.localDay, [...(byDay.get(sess.localDay) ?? []), sess])
     const incomplete: string[] = []
+    let stoolCaused = 0
     for (const day of ds.days) {
-      const voids = (byDay.get(day.day) ?? []).flatMap((x) => x.voids)
+      const own = byDay.get(day.day) ?? []
+      const voids = own.flatMap((x) => x.voids)
       expect(day.voidCount, day.day).toBe(voids.length)
       const unknown = voids.filter((v) => v.volumeMl === null).length
+      // F1: the device reports no volume for a urination in a visit that also has stool
+      const inStool = own.filter(isStoolSession).flatMap((x) => x.voids).filter((v) => v.volumeMl === null).length
       const total = day.metrics[M.dayUrineVolume]!
       if (day.inGap) {
         expect(total, day.day).toEqual({ v: null, reason: OBSERVED_GAP })
@@ -454,7 +468,13 @@ describe('derive over fixtures/demo/sessions.json', () => {
         expect(total.reason, day.day).toMatch(/coverage/)
       } else if (unknown > 0) {
         incomplete.push(day.day)
-        expect(total, day.day).toEqual({ v: null, reason: `${unknown} of ${voids.length} voids have no volume` })
+        const parts: string[] = []
+        if (inStool > 0) {
+          stoolCaused++
+          parts.push(`${inStool} of ${voids.length} voids ${inStool === 1 ? 'is in a session' : 'are in sessions'} with stool (the device reports no volume there)`)
+        }
+        if (unknown > inStool) parts.push(`${unknown - inStool} of ${voids.length} voids have no volume`)
+        expect(total, day.day).toEqual({ v: null, reason: parts.join('; ') })
       } else {
         // the total is the EXACT sum of the volumes, rounded once (g3r-010); plain
         // left-to-right addition differs from it in the last place on some days
@@ -462,8 +482,11 @@ describe('derive over fixtures/demo/sessions.json', () => {
         expect(total.v as number, day.day).toBeCloseTo(voids.reduce((a, v) => a + (v.volumeMl as number), 0), 9)
       }
     }
-    // the three demo days the audit named (math-11)
-    expect(incomplete).toEqual(['2026-07-25', '2026-08-23', '2026-09-26'])
+    // most demo days have a visit with stool, so most have no total, and the reason names that
+    // cause; a manual entry is the other cause (math-11)
+    expect(incomplete.length).toBeGreaterThan(100)
+    expect(stoolCaused).toBeGreaterThan(100)
+    expect(incomplete).toContain('2026-07-25')
   })
 
   it('stool counts use one rule on every level, and stored scores sit inside their documented ranges', () => {
@@ -498,13 +521,19 @@ describe('derive over fixtures/demo/sessions.json', () => {
 
 // ---------------------------------------------------------------- golden numbers
 
-/** Rows of one series in (timestamp, array index) order. Demo timestamps are whole seconds. */
-function rowsOf(r: ThroneSession, series: string): Array<{ t: number; v: string }> {
+/** Rows of one series in (timestamp, array index) order, to the millisecond. */
+function rowsOf(r: ThroneSession, series: string): Array<{ t: number; v: string; iso: string }> {
   return (r.metrics ?? [])
     .map((m, index) => ({ m, index }))
     .filter((x) => x.m.series === series)
     .sort((a, b) => Date.parse(a.m.timestamp) - Date.parse(b.m.timestamp) || a.index - b.index)
-    .map((x) => ({ t: Date.parse(x.m.timestamp), v: x.m.value }))
+    .map((x) => ({ t: Date.parse(x.m.timestamp), v: x.m.value, iso: x.m.timestamp }))
+}
+
+/** A 'YYYY-MM-DDTHH:MM:SS[.fff[fff]]Z' instant in whole microseconds, by plain string arithmetic. */
+function microsOf(iso: string): number {
+  const fraction = /\.(\d+)Z$/.exec(iso)?.[1] ?? ''
+  return Date.parse(`${iso.slice(0, 19)}Z`) * 1000 + Number(fraction.padEnd(6, '0'))
 }
 
 /** Local day in America/New_York by plain arithmetic: EDT (UTC-4) until 2026-11-01T06:00Z, then EST (UTC-5). */
@@ -521,9 +550,16 @@ function medianOf(values: number[]): number {
 }
 
 /** Every void of the raw fixture, by the contract's construction rule, written out by hand. */
-function handVoids(r: ThroneSession): Array<{ t: number; volume: number | null; qAvg: number | null; qMax: number | null }> {
+function handVoids(r: ThroneSession): Array<{ t: number; us: number; volume: number | null; qAvg: number | null; qMax: number | null }> {
   const vol = rowsOf(r, 'urine.volume')
-  const anyUrine = (r.metrics ?? []).some((m) => m.series.startsWith('urine.') || m.series === 'active-time.pee')
+  // urine evidence is a value, not a series name: a valid colour, or a documented numeric
+  // urine.* or active-time.pee value above 0 (a zero activity row is not a void, F5)
+  const numericUrine = ['urine.flow.avg', 'urine.flow.max', 'urine.osmolality.max-estimate', 'active-time.pee']
+  const anyUrine = (r.metrics ?? []).some(
+    (m) =>
+      (m.series === 'urine.color.avg' && /^#?[0-9a-fA-F]{6}$|^#[0-9a-fA-F]{3}$/.test(m.value.trim())) ||
+      (numericUrine.includes(m.series) && /^\d+(\.\d*)?$/.test(m.value.trim()) && Number(m.value) > 0),
+  )
   const count = vol.length > 0 ? vol.length : r.hasUrination || anyUrine ? 1 : 0
   const avg = rowsOf(r, 'urine.flow.avg')
   const max = rowsOf(r, 'urine.flow.max')
@@ -531,6 +567,7 @@ function handVoids(r: ThroneSession): Array<{ t: number; volume: number | null; 
   for (let k = 0; k < count; k++) {
     out.push({
       t: vol[k]?.t ?? Date.parse(r.startTime),
+      us: microsOf(vol[k]?.iso ?? r.startTime),
       volume: vol[k] === undefined ? null : Number(vol[k]!.v),
       qAvg: avg.length === count ? Number(avg[k]!.v) : null,
       qMax: max.length === count ? Number(max[k]!.v) : null,
@@ -547,9 +584,11 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
   const value = (r: ThroneSession, series: string): string => rowsOf(r, series)[0]!.v
 
   it('the demo fixture has the shape the hand calculations assume', () => {
-    // whole-second timestamps, canonical class tokens, one row per stool series
+    // UTC timestamps with 0, 3 or 6 fractional digits (Date.parse keeps the milliseconds,
+    // which orders every series used here: each has one row a visit), canonical class
+    // tokens, one row per stool series
     for (const r of raw) {
-      for (const m of r.metrics ?? []) expect(m.timestamp, r.id).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/)
+      for (const m of r.metrics ?? []) expect(m.timestamp, r.id).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{3}|\.\d{6})?Z$/)
       for (const series of ['poo.volume', 'poo.diameter', 'poo.buoyancy']) {
         const rows = rowsOf(r, series)
         expect(rows.length, `${r.id} ${series}`).toBeLessThanOrEqual(1)
@@ -559,122 +598,139 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
     }
   })
 
-  it('June 12 combined visit: dwell ratio 0.5248920595 and stool length 18.8817481 cm [12.5878321, 28.3226221]', () => {
-    const { r, d } = session('SE-5debf402')
+  it('June 12 combined visit: dwell ratio 0.5081581153 and stool length 7.8673950 cm [3.1469580, 12.5878321]', () => {
+    const { r, d } = session('SE-8c82f499')
     expect(d.localDay).toBe('2026-06-12')
-    // 159636268 microseconds of activity in a 336 s visit
-    expect(value(r, 'active-time.total')).toBe('159636268')
-    expect(r.bathroomHabits!.totalSessionTimeS).toBe(336)
-    const dwell = 1 - 159636268 / 1e6 / 336
-    expect(dwell).toBeCloseTo(0.5248920595, 10)
+    // 157881245 microseconds of activity in a 321 s visit
+    expect(value(r, 'active-time.total')).toBe('157881245')
+    expect(r.bathroomHabits!.totalSessionTimeS).toBe(321)
+    const dwell = 1 - 157881245 / 1e6 / 321
+    expect(dwell).toBeCloseTo(0.5081581153, 10)
     expect(d.metrics[M.dwellRatio]!.v as number).toBeCloseTo(dwell, 14)
     expect(d.metrics[M.dwellRatio]!.src).toBe('active-time.total')
-    // medium volume (80 / 120 / 180 g), medium diameter (2.75 cm), sinking (1.07 g/mL)
-    expect([value(r, 'poo.volume'), value(r, 'poo.diameter'), value(r, 'poo.buoyancy')]).toEqual(['medium', 'medium', 'sinking'])
+    // small volume (20 / 50 / 80 g), medium diameter (2.75 cm), sinking (1.07 g/mL)
+    expect([value(r, 'poo.volume'), value(r, 'poo.diameter'), value(r, 'poo.buoyancy')]).toEqual(['small', 'medium', 'sinking'])
     const length = (grams: number): number => (4 * (grams / 1.07)) / (Math.PI * 2.75 * 2.75)
-    expect(length(120)).toBeCloseTo(18.8817481, 7)
+    expect(length(50)).toBeCloseTo(7.867395, 7)
+    expect(length(20)).toBeCloseTo(3.146958, 7)
     expect(length(80)).toBeCloseTo(12.5878321, 7)
-    expect(length(180)).toBeCloseTo(28.3226221, 7)
     const mv = d.metrics[M.stoolLength]!
-    expect(mv.v as number).toBeCloseTo(length(120), 12)
-    expect(mv.lo!).toBeCloseTo(length(80), 12)
-    expect(mv.hi!).toBeCloseTo(length(180), 12)
+    expect(mv.v as number).toBeCloseTo(length(50), 12)
+    expect(mv.lo!).toBeCloseTo(length(20), 12)
+    expect(mv.hi!).toBeCloseTo(length(80), 12)
+    // F1: the urination in this visit has no volume and no flow, only osmolality and colour
+    expect(rowsOf(r, 'urine.volume')).toHaveLength(0)
+    expect(d.voids).toHaveLength(1)
+    expect(d.voids[0]!.volumeMl).toBeNull()
   })
 
-  it('June 12 void: flow time 13.30571665 s, shape 0.61739130, intermittency 0.63985324, exit speeds 0.6296761 and 1.0198979 m/s', () => {
-    const { r, d } = session('SE-71392cf3')
+  it('June 12 void: flow time 17.01815039 s, shape 0.61087645, intermittency 0.02039253, exit speeds 0.6035918 and 0.9880750 m/s', () => {
+    const { r, d } = session('SE-030cdcab')
     expect([value(r, 'urine.volume'), value(r, 'urine.flow.avg'), value(r, 'urine.flow.max'), value(r, 'active-time.pee')]).toEqual([
-      '160.6',
-      '12.07',
-      '19.55',
-      '36945263',
+      '196.9',
+      '11.57',
+      '18.94',
+      '17372418',
     ])
     const v = d.voids[0]!
-    const flowTime = 160.6 / 12.07
-    expect(flowTime).toBeCloseTo(13.30571665, 8)
+    const flowTime = 196.9 / 11.57
+    expect(flowTime).toBeCloseTo(17.01815039, 8)
     expect(v.metrics[M.urineFlowTime]!.v as number).toBeCloseTo(flowTime, 13)
-    const shape = 12.07 / 19.55
-    expect(shape).toBeCloseTo(0.6173913, 8)
+    const shape = 11.57 / 18.94
+    expect(shape).toBeCloseTo(0.61087645, 8)
     expect(v.metrics[M.urineShapeFactor]!.v as number).toBeCloseTo(shape, 14)
-    const intermittency = 1 - flowTime / (36945263 / 1e6)
-    expect(intermittency).toBeCloseTo(0.63985324, 8)
+    const intermittency = 1 - flowTime / (17372418 / 1e6)
+    expect(intermittency).toBeCloseTo(0.02039253, 8)
     expect(v.metrics[M.urineIntermittency]!.v as number).toBeCloseTo(intermittency, 14)
     // exit area at 80 kg: alpha 0.2 of a circle of diameter 2.0 * 80^0.39 mm
     const diameter = 2.0 * 80 ** 0.39
     const area = (0.2 * Math.PI * diameter * diameter) / 4
     expect(area).toBeCloseTo(19.1685851, 7)
-    expect(12.07 / area).toBeCloseTo(0.6296761, 7)
-    expect(19.55 / area).toBeCloseTo(1.0198979, 7)
-    expect(v.metrics[M.urineExitVelocityMean]!.v as number).toBeCloseTo(12.07 / area, 13)
-    expect(v.metrics[M.urineExitVelocityPeak]!.v as number).toBeCloseTo(19.55 / area, 13)
+    expect(11.57 / area).toBeCloseTo(0.6035918, 7)
+    expect(18.94 / area).toBeCloseTo(0.988075, 7)
+    expect(v.metrics[M.urineExitVelocityMean]!.v as number).toBeCloseTo(11.57 / area, 13)
+    expect(v.metrics[M.urineExitVelocityPeak]!.v as number).toBeCloseTo(18.94 / area, 13)
     // the band runs over alpha 0.17 to 0.23: a larger area is the slower end
     const areaAt = (alpha: number): number => (alpha * Math.PI * diameter * diameter) / 4
-    expect(v.metrics[M.urineExitVelocityPeak]!.lo!).toBeCloseTo(19.55 / areaAt(0.23), 13)
-    expect(v.metrics[M.urineExitVelocityPeak]!.hi!).toBeCloseTo(19.55 / areaAt(0.17), 13)
+    expect(v.metrics[M.urineExitVelocityPeak]!.lo!).toBeCloseTo(18.94 / areaAt(0.23), 13)
+    expect(v.metrics[M.urineExitVelocityPeak]!.hi!).toBeCloseTo(18.94 / areaAt(0.17), 13)
+    // F4: the volume row marks the void start, which is the session start
+    expect(rowsOf(r, 'urine.volume')[0]!.t).toBe(Date.parse(r.startTime))
   })
 
-  it('June 12 day: seven volumes total 1860.9 mL, median 182.1 mL, median gap 2.113333 h', () => {
-    const voids = raw.filter((r) => nyDay(r.startTime) === '2026-06-12').flatMap(handVoids)
+  it('August 12 day: seven volumes total 1869.8 mL, median 233.9 mL, median gap 2.265687 h', () => {
+    const voids = raw.filter((r) => nyDay(r.startTime) === '2026-08-12').flatMap(handVoids)
     const volumes = voids.map((v) => v.volume)
     expect(volumes).toHaveLength(7)
     expect(volumes.every((x) => x !== null)).toBe(true)
     const total = (volumes as number[]).reduce((a, b) => a + b, 0)
-    expect(total).toBeCloseTo(1860.9, 9)
-    const times = voids.map((v) => v.t).sort((a, b) => a - b)
-    const gapsH = times.slice(1).map((t, k) => (t - times[k]!) / 3_600_000)
-    const day = ds.days[0]!
-    expect(day.day).toBe('2026-06-12')
+    expect(total).toBeCloseTo(1869.8, 9)
+    // void instants in microseconds: the engine keeps the 6-digit fractions
+    const times = voids.map((v) => v.us).sort((a, b) => a - b)
+    const gapsH = times.slice(1).map((t, k) => (t - times[k]!) / 3_600_000_000)
+    const day = ds.days.find((d) => d.day === '2026-08-12')!
     expect(day.coverageOk).toBe(true)
-    // math-11 leaves this day alone: every one of its seven voids has a volume.
-    // By hand, in tenths of a millilitre (integers): the seven volumes are 18609 tenths.
+    // math-11 leaves this day alone: no visit with stool and every one of its seven voids has
+    // a volume. By hand, in tenths of a millilitre (integers):
+    // 4086 + 2291 + 2339 + 1506 + 4014 + 2394 + 2068 = 18698 tenths.
+    expect(4086 + 2291 + 2339 + 1506 + 4014 + 2394 + 2068).toBe(18698)
     const tenths = (volumes as number[]).reduce((a, v) => a + Math.round(v * 10), 0)
-    expect(tenths).toBe(18609)
-    expect(day.metrics[M.dayUrineVolume]!.v as number).toBeCloseTo(1860.9, 9)
-    // The stored volumes are doubles (160.6 is stored as 160.599999999999994...), and the
-    // total is THEIR exact sum rounded once (g3r-010). Here that is the double just below
-    // 1860.9: the exact sum of the seven stored values is nearer to it than to 1860.9.
+    expect(tenths).toBe(18698)
+    expect(day.metrics[M.dayUrineVolume]!.v as number).toBeCloseTo(1869.8, 9)
+    // The stored volumes are doubles, and the total is THEIR exact sum rounded once (g3r-010).
     expect(day.metrics[M.dayUrineVolume]!.v).toBe(exactSumOf(volumes as number[]))
-    expect(day.metrics[M.dayUrineVolume]!.v).toBe(1860.8999999999999)
+    expect(day.metrics[M.dayUrineVolume]!.v).toBe(1869.8)
     expect(day.metrics[M.dayVoidCount]!.v).toBe(7)
-    expect(medianOf(volumes as number[])).toBe(182.1)
-    expect(day.metrics[M.dayMedianVoid]!.v).toBe(182.1)
-    expect(medianOf(gapsH)).toBeCloseTo(2.113333, 6)
+    expect(medianOf(volumes as number[])).toBe(233.9)
+    expect(day.metrics[M.dayMedianVoid]!.v).toBe(233.9)
+    expect(medianOf(gapsH)).toBeCloseTo(2.265687, 6)
     expect(day.metrics[M.dayMedianInterval]!.v as number).toBeCloseTo(medianOf(gapsH), 12)
   })
 
-  it('June 13: six volumes total exactly 1992.1 mL (the exact sum, rounded once), not 1992.1000000000001', () => {
+  it('July 13: six volumes total exactly 1897.9 mL (the exact sum, rounded once), not 1897.8999999999999', () => {
     // CHANGED by g3r-010. The total used to be accumulated left to right in doubles,
-    // which gives 1992.1000000000001 for these six values. The engine now adds the stored
+    // which gives 1897.8999999999999 for these six values. The engine now adds the stored
     // values exactly and rounds once. By hand, in tenths of a millilitre (integers, so no
-    // rounding at all): 4887 + 4455 + 2803 + 3747 + 2087 + 1942 = 19921 tenths, 1992.1 mL.
-    const voids = raw.filter((r) => nyDay(r.startTime) === '2026-06-13').flatMap(handVoids)
+    // rounding at all): 6293 + 2543 + 1538 + 1773 + 2599 + 4233 = 18979 tenths, 1897.9 mL.
+    const voids = raw.filter((r) => nyDay(r.startTime) === '2026-07-13').flatMap(handVoids)
     const volumes = voids.map((v) => v.volume as number)
-    expect(volumes).toEqual([488.7, 445.5, 280.3, 374.7, 208.7, 194.2])
-    expect(4887 + 4455 + 2803 + 3747 + 2087 + 1942).toBe(19921)
-    expect(volumes.reduce((a, v) => a + Math.round(v * 10), 0)).toBe(19921)
-    expect(volumes.reduce((a, b) => a + b, 0)).toBe(1992.1000000000001)
-    expect(exactSumOf(volumes)).toBe(1992.1)
-    const day = ds.days.find((d) => d.day === '2026-06-13')!
+    expect(volumes).toEqual([629.3, 254.3, 153.8, 177.3, 259.9, 423.3])
+    expect(6293 + 2543 + 1538 + 1773 + 2599 + 4233).toBe(18979)
+    expect(volumes.reduce((a, v) => a + Math.round(v * 10), 0)).toBe(18979)
+    expect(volumes.reduce((a, b) => a + b, 0)).toBe(1897.8999999999999)
+    expect(exactSumOf(volumes)).toBe(1897.9)
+    const day = ds.days.find((d) => d.day === '2026-07-13')!
     expect(day.coverageOk).toBe(true)
-    expect(day.metrics[M.dayUrineVolume]).toEqual({ v: 1992.1 })
+    expect(day.metrics[M.dayUrineVolume]).toEqual({ v: 1897.9 })
   })
 
-  it('July 25: six known volumes sum to 1898.5 mL, but one of the seven voids has none, so there is no total', () => {
+  it('July 25: seven known volumes sum to 1923.9 mL, but two of the nine voids have none (one beside stool, one a manual entry), so there is no total', () => {
     const voids = raw.filter((r) => nyDay(r.startTime) === '2026-07-25').flatMap(handVoids)
-    expect(voids).toHaveLength(7)
+    expect(voids).toHaveLength(9)
     const known = voids.map((v) => v.volume).filter((x): x is number => x !== null)
-    expect(known).toHaveLength(6)
-    expect(known.reduce((a, b) => a + b, 0)).toBeCloseTo(1898.5, 9)
+    expect(known).toHaveLength(7)
+    // 5456 + 844 + 2631 + 2257 + 1111 + 3837 + 3103 = 19239 tenths
+    expect(known.reduce((a, v) => a + Math.round(v * 10), 0)).toBe(19239)
+    expect(known.reduce((a, b) => a + b, 0)).toBeCloseTo(1923.9, 9)
+    const sessions = raw.filter((r) => nyDay(r.startTime) === '2026-07-25')
+    const withoutVolume = sessions.filter((r) => r.hasUrination && rowsOf(r, 'urine.volume').length === 0)
+    expect(withoutVolume.map((r) => [r.type, r.hasStool])).toEqual([
+      ['MANUAL', false],
+      ['THRONE_DEVICE', true],
+    ])
     const day = ds.days.find((d) => d.day === '2026-07-25')!
     expect(day.coverageOk).toBe(true)
-    expect(day.metrics[M.dayUrineVolume]).toEqual({ v: null, reason: '1 of 7 voids have no volume' })
-    expect(day.metrics[M.dayVoidCount]).toEqual({ v: 7 })
+    expect(day.metrics[M.dayUrineVolume]).toEqual({
+      v: null,
+      reason: '1 of 9 voids is in a session with stool (the device reports no volume there); 1 of 9 voids have no volume',
+    })
+    expect(day.metrics[M.dayVoidCount]).toEqual({ v: 9 })
   })
 
-  it('December 1 session-count baseline: value 10 against a 28-day median of 8, MAD 1, n 28', () => {
+  it('December 1 session-count baseline: value 8 against a 28-day median of 8, MAD 1, n 28', () => {
     const counts = new Map<string, number>()
     for (const r of raw) counts.set(nyDay(r.startTime), (counts.get(nyDay(r.startTime)) ?? 0) + 1)
-    expect(counts.get('2026-12-01')).toBe(10)
+    expect(counts.get('2026-12-01')).toBe(8)
     const window: number[] = []
     for (let dayOfMonth = 3; dayOfMonth <= 30; dayOfMonth++) {
       window.push(counts.get(`2026-11-${String(dayOfMonth).padStart(2, '0')}`) ?? 0)
@@ -684,10 +740,10 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
     const mad = medianOf(window.map((x) => Math.abs(x - med)))
     expect([med, mad]).toEqual([8, 1])
     const k = ds.days.findIndex((d) => d.day === '2026-12-01')
-    expect(ds.baselines[M.daySessionCount]![k]).toEqual({ day: '2026-12-01', value: 10, median: 8, mad: 1, n: 28 })
+    expect(ds.baselines[M.daySessionCount]![k]).toEqual({ day: '2026-12-01', value: 8, median: 8, mad: 1, n: 28 })
   })
 
-  it('personal fit: 527 eligible voids give 24.30381709 mL/s at 300 mL, band [24.11444772, 24.49392710]', () => {
+  it('personal fit: 707 eligible voids give 24.26706697 mL/s at 300 mL, band [24.10404988, 24.43063346]', () => {
     // eligible: average and peak flow present and positive, average <= peak, volume >= 150 mL
     const pts: Array<{ x: number; y: number }> = []
     for (const r of raw) {
@@ -698,7 +754,7 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
       }
     }
     const n = pts.length
-    expect(n).toBe(527)
+    expect(n).toBe(707)
     const mx = pts.reduce((a, p) => a + p.x, 0) / n
     const my = pts.reduce((a, p) => a + p.y, 0) / n
     const sxx = pts.reduce((a, p) => a + (p.x - mx) ** 2, 0)
@@ -706,20 +762,21 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
     const b1 = sxy / sxx
     const b0 = my - b1 * mx
     const sd = Math.sqrt(pts.reduce((a, p) => a + (p.y - (b1 * p.x + b0)) ** 2, 0) / (n - 2))
-    expect(b0).toBeCloseTo(1.84917379924, 9)
-    expect(b1).toBeCloseTo(0.1778652426, 9)
-    expect(sd).toBeCloseTo(0.22482891689, 9)
+    expect(b0).toBeCloseTo(1.74632593628, 9)
+    expect(b1).toBeCloseTo(0.183587891, 9)
+    expect(sd).toBeCloseTo(0.22297000534, 9)
     const x0 = Math.sqrt(300)
     const yHat = b1 * x0 + b0
-    // Student t, 97.5th percentile, 525 degrees of freedom (numerical integration of the density)
-    const t = 1.9644928544
+    // Student t, 97.5th percentile, 705 degrees of freedom (Cornish-Fisher expansion to
+    // fourth order in 1/df, which reproduces the earlier 525-df value 1.9644928544)
+    const t = 1.9633345944
     const half = t * sd * Math.sqrt(1 / n + (x0 - mx) ** 2 / sxx)
-    expect(yHat ** 2).toBeCloseTo(24.30381709, 7)
-    expect((yHat - half) ** 2).toBeCloseTo(24.11444772, 7)
-    expect((yHat + half) ** 2).toBeCloseTo(24.4939271, 7)
+    expect(yHat ** 2).toBeCloseTo(24.26706697, 7)
+    expect((yHat - half) ** 2).toBeCloseTo(24.10404988, 7)
+    expect((yHat + half) ** 2).toBeCloseTo(24.43063346, 7)
 
     const fit = ds.qmaxFit!
-    expect(fit.n).toBe(527)
+    expect(fit.n).toBe(707)
     expect(fit.b0).toBeCloseTo(b0, 11)
     expect(fit.b1).toBeCloseTo(b1, 11)
     expect(fit.residualSd).toBeCloseTo(sd, 11)
@@ -728,28 +785,30 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
     expect(fit.qmaxAt300.hi!).toBeCloseTo((yHat + half) ** 2, 7)
   })
 
-  it('lifetime: 343.3411 L, 1253 voids, 192 stool sessions, 621 wads, 43.545 h, 47.45252161 m [31.71843688, 73.98703816]', () => {
+  it('lifetime: 289.9179 L, 1218 voids, 183 stool sessions, 443 wads, 151047 s, 43.34667760 m [28.72498938, 67.09808742]', () => {
     const voids = raw.flatMap(handVoids)
-    expect(voids).toHaveLength(1253)
+    expect(voids).toHaveLength(1218)
     const known = voids.map((v) => v.volume).filter((x): x is number => x !== null)
-    // three voids have no volume (math-11): the lifetime figure is a sum over the other 1250
-    expect(known).toHaveLength(1250)
+    // 158 voids have no volume: 155 urinations in visits with stool (F1) and 3 manual
+    // entries (math-11); the lifetime figure is a sum over the other 1060
+    expect(known).toHaveLength(1060)
     const litres = known.reduce((a, b) => a + b, 0) / 1000
-    expect(litres).toBeCloseTo(343.3411, 9)
+    expect(litres).toBeCloseTo(289.9179, 9)
     expect(ds.lifetime[M.lifetimeUrineVolume]!.v as number).toBeCloseTo(litres, 9)
-    // By hand in tenths of a millilitre (integers): 3433411 tenths, that is 343.3411 L. The
+    // By hand in tenths of a millilitre (integers): 2899179 tenths, that is 289.9179 L. The
     // engine adds the stored volumes exactly and converts once (g3r-010); here that exact
-    // sum, divided by 1000 and rounded once, is the double 343.3411 itself.
-    expect(known.reduce((a, v) => a + Math.round(v * 10), 0)).toBe(3433411)
-    expect(ds.lifetime[M.lifetimeUrineVolume]!.v).toBe(343.3411)
-    expect(ds.lifetime[M.lifetimeUrineVolume]!.src).toBe('1250 of 1253 voids have a volume')
-    expect(ds.lifetime[M.lifetimeVoidCount]!.v).toBe(1253)
+    // sum, divided by 1000 and rounded once, is the double 289.9179 itself (plain left to
+    // right addition gives 289.9179000000007).
+    expect(known.reduce((a, v) => a + Math.round(v * 10), 0)).toBe(2899179)
+    expect(ds.lifetime[M.lifetimeUrineVolume]!.v).toBe(289.9179)
+    expect(ds.lifetime[M.lifetimeUrineVolume]!.src).toBe('1060 of 1218 voids have a volume')
+    expect(ds.lifetime[M.lifetimeVoidCount]!.v).toBe(1218)
 
     // every demo stool session is flagged; none exists on stool evidence alone
     const stools = raw.filter((r) => r.hasStool)
-    expect(stools).toHaveLength(192)
+    expect(stools).toHaveLength(183)
     expect(raw.filter((r) => !r.hasStool && (r.metrics ?? []).some((m) => m.series.startsWith('poo.') || m.series.endsWith('bss')))).toHaveLength(0)
-    expect(ds.lifetime[M.lifetimeStoolCount]!.v).toBe(192)
+    expect(ds.lifetime[M.lifetimeStoolCount]!.v).toBe(183)
 
     // wads: the bathroomHabits field when present, else the matching series row
     const wadsOf = (r: ThroneSession): number => {
@@ -759,10 +818,11 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
       return row === undefined ? 0 : Number(row.v)
     }
     const wads = raw.reduce((a, r) => a + wadsOf(r), 0)
-    expect(wads).toBe(621)
-    expect(ds.lifetime[M.lifetimeTpWads]!.v).toBe(621)
-    // 8 demo stool sessions carry no paper count: the total is a labelled subtotal
-    expect(ds.lifetime[M.lifetimeTpWads]!.src).toBe('184 of 192 stool sessions have a toilet paper count')
+    expect(wads).toBe(443)
+    expect(ds.lifetime[M.lifetimeTpWads]!.v).toBe(443)
+    // 66 demo stool sessions carry no paper count (all-null habits, F7, and photo or manual
+    // entries): the total is a labelled subtotal
+    expect(ds.lifetime[M.lifetimeTpWads]!.src).toBe('117 of 183 stool sessions have a toilet paper count')
 
     // duration: the vendor total when present, else end minus start
     const secondsOf = (r: ThroneSession): number => {
@@ -772,11 +832,13 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
       return row === undefined ? (Date.parse(r.endTime) - Date.parse(r.startTime)) / 1000 : Number(row.v)
     }
     const seconds = raw.reduce((a, r) => a + secondsOf(r), 0)
-    expect(seconds / 3600).toBeCloseTo(43.545, 9)
+    expect(seconds / 3600).toBeCloseTo(41.9575, 9)
     expect(ds.lifetime[M.lifetimeSeatedTime]!.v as number).toBeCloseTo(seconds / 3600, 9)
-    // the demo durations are whole seconds: 156762 s exactly, which is 43.545 h
-    expect(seconds).toBe(156762)
-    expect(ds.lifetime[M.lifetimeSeatedTime]!.v).toBe(43.545)
+    // the demo durations are whole seconds (endTime keeps the start's fraction): 151047 s
+    // exactly, and the lifetime hours are that integer divided by 3600 once. Photo and
+    // manual records have no device timing (endTime equals startTime, F9), so they add 0 s
+    expect(seconds).toBe(151047)
+    expect(ds.lifetime[M.lifetimeSeatedTime]!.v).toBe(151047 / 3600)
 
     // stool length: mass (lo, mid, hi) by volume class, diameter by class, density by buoyancy
     const mass: Record<string, [number, number, number]> = { small: [20, 50, 80], medium: [80, 120, 180], large: [180, 250, 400] }
@@ -799,13 +861,13 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
       })
     }
     const [lo, mid, hi] = sumCm.map((cm) => cm / 100) as [number, number, number]
-    expect(mid).toBeCloseTo(47.45252161, 7)
-    expect(lo).toBeCloseTo(31.71843688, 7)
-    expect(hi).toBeCloseTo(73.98703816, 7)
+    expect(mid).toBeCloseTo(43.3466776, 7)
+    expect(lo).toBeCloseTo(28.72498938, 7)
+    expect(hi).toBeCloseTo(67.09808742, 7)
     const mv = ds.lifetime[M.lifetimeStoolLength]!
     expect(mv.v as number).toBeCloseTo(mid, 9)
     expect(mv.lo!).toBeCloseTo(lo, 9)
     expect(mv.hi!).toBeCloseTo(hi, 9)
-    expect(mv.src).toBe('159 of 192 stool sessions have a modeled stool length')
+    expect(mv.src).toBe('154 of 183 stool sessions have a modeled stool length')
   })
 })

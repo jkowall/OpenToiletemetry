@@ -1,5 +1,6 @@
 import type {
   BaselinePoint,
+  ColorSample,
   DerivedDataset,
   DerivedDay,
   DerivedSession,
@@ -10,6 +11,7 @@ import type {
   UpdateEpoch,
   VoidRecord,
 } from '../../contracts/derived.ts'
+import { MAX_COLOR_SAMPLES, decimateEvenly } from '../../contracts/derived.ts'
 import { DEFAULT_SETTINGS, toDatasetSettings } from '../../contracts/settings.ts'
 import { accessHeaders } from './access.ts'
 
@@ -163,6 +165,20 @@ function normDef(x: unknown): MetricDef | null {
   return out
 }
 
+function normColorSamples(x: unknown, bad: Counter): ColorSample[] {
+  const out: ColorSample[] = []
+  for (const item of arr(x)) {
+    const sample = obj<Partial<ColorSample>>(item)
+    const hex = normaliseHexColor(sample.hex)
+    if (hex === null || typeof sample.offsetS !== 'number' || !Number.isFinite(sample.offsetS)) {
+      bad.n += 1
+      continue
+    }
+    out.push({ offsetS: sample.offsetS, hex })
+  }
+  return decimateEvenly(out, MAX_COLOR_SAMPLES)
+}
+
 function normVoid(x: unknown, sessionId: string, i: number, bad: Counter): VoidRecord {
   const v = obj<Partial<VoidRecord>>(x)
   if (v.colorHex !== undefined && v.colorHex !== null && normaliseHexColor(v.colorHex) === null) bad.n += 1
@@ -178,7 +194,17 @@ function normVoid(x: unknown, sessionId: string, i: number, bad: Counter): VoidR
     osmolality: numOrNull(v.osmolality),
     // only a strict hex colour survives: a dataset string never reaches CSS (ui-01)
     colorHex: normaliseHexColor(v.colorHex),
+    // the measured colour series the replay colours the stream from: only strict hex
+    // colours with a finite offset survive, at most MAX_COLOR_SAMPLES, so a dataset string
+    // never reaches CSS or the renderer (ui-01); a file without the field keeps none
+    ...(v.colorSamples !== undefined ? { colorSamples: normColorSamples(v.colorSamples, bad) } : {}),
     flowAvailable: v.flowAvailable === true,
+    // a file written before the field existed: the rule derive applies (the pair, or a
+    // positive average with no peak), which is what the field would have said
+    avgFlowAvailable:
+      typeof v.avgFlowAvailable === 'boolean'
+        ? v.avgFlowAvailable
+        : v.flowAvailable === true || (numOrNull(v.qMaxMlS) === null && (numOrNull(v.qAvgMlS) ?? 0) > 0),
     metrics: normMetrics(v.metrics, bad),
   }
 }
@@ -347,6 +373,7 @@ export function validateDataset(x: unknown): DerivedDataset {
       daysWithSessions: num(cov.daysWithSessions, days.filter((day) => day.sessionCount > 0).length),
       daysTotal: num(cov.daysTotal, days.length),
       flowCoverage: numOrNull(cov.flowCoverage),
+      ...(cov.avgFlowCoverage === undefined ? {} : { avgFlowCoverage: numOrNull(cov.avgFlowCoverage) }),
       ...sessionsDropped(cov.sessionsDropped),
     },
   }

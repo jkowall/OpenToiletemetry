@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-- No changes yet.
+Engine fixes from the first real-account run (see [docs/STATUS.md](docs/STATUS.md)). Re-run `derive` after updating; the raw store is unchanged.
+
+- A zero `active-time.poo` or `active-time.pee` row, or an empty `[]` user input, is no longer evidence of stool or urine. Pee-only visits no longer get a stool record, a stool replay or a seated posture, and stool-only visits no longer get a phantom void.
+- Urine colour is read as a series within the void: the per-void colour is the medoid of the device samples (the sample nearest the per-channel CIELAB median), so real voids get a colour instead of `null`. The replay's urine event carries up to 64 measured colour samples; no renderer uses them yet.
+- A void with an average flow but no peak keeps its measured average. Void timing comes from `startTime` and is labelled measured. `poo.time-to-first-evacuation` no longer feeds the time-to-first chain.
+- `stool.active_time` is `null` with "no stool in this session" on visits without stool. `urine.flow.intermittency` notes that a continuous void reads about 0.09 on the real account because of the device's onset and tail detection.
+- Replay: normal device overhead is no longer drawn as a flow pause, pee-only visits end with "Interval before flush" rather than a stool wrap-up caption, and photo-logged (`app_image`), manual and unrecognised session types open with a caption saying the device did not record them and the replay is illustrative.
+- Dashboard: session kinds, timeline dots and the session header share one stool and urine rule; combined visits explain why volume and flow are absent; the Overview shows "Voids with average and peak flow" and "Voids with average flow" separately.
+- MCP: `get_session` and `get_sessions` carry `stoolSession`, and a non-stool visit's stool timings come from the registry (null with a reason) instead of raw rows.
+- The demo dataset now follows the real API shape (zero activity rows, no volume or flow on combined visits, colour series, string counts, mixed timestamp precision). `fixtures/demo/derived.json` grows from 6.8 MB to 11.9 MB (1.4 MB gzipped).
 
 ## 0.1.0 - 2026-12-10
 

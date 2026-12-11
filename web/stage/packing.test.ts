@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import * as T from 'three'
 import { describe, expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
@@ -12,8 +11,9 @@ import { createMatter } from './matter.ts'
 import { bowlProfile, bowlRadius, ringAt } from './profile.ts'
 import { flushWindowTicks } from '../../src/script/tail.ts'
 import { cameraForScene, placeCamera } from './camera.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const demo = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')) as DerivedDataset
+const demo = STAGE_EXAMPLES
 
 // Decode each closed component of the actual High-tier draw buffer. Test both
 // directions since a small component may sit wholly inside a larger component.

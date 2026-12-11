@@ -52,11 +52,17 @@ test('the session readouts sit below a full-width stage and recorded observation
 
 test('a void without peak flow or active time keeps the assumed drawing and unavailable observations distinct', async ({ page }) => {
   const data = demoDerivedJson() as unknown as DerivedDataset
+  // The real account sends active-time.pee on every device visit (F5), so the demo has no
+  // void without one. Take a pee-only void without flow and withhold its active time.
   const session = data.sessions.find(s => {
     const v = s.voids[0]
-    return !s.hasStool && v && (v.volumeMl ?? 0) > 0 && v.qAvgMlS === null && v.qMaxMlS === null && v.activeS === null
+    return !s.hasStool && s.voids.length === 1 && v && (v.volumeMl ?? 0) > 0 && v.qAvgMlS === null && v.qMaxMlS === null
   })
   if (!session) throw new Error('The demo fixture needs a void with only volume.')
+  const v = session.voids[0]!
+  v.activeS = null
+  v.metrics[M.urineActiveTime] = { v: null, reason: 'Active time was not measured.' }
+  await page.route('**/data/derived.json', r => r.fulfill({ json: data }))
   const region = await openReplay(page, session.id)
   const hud = region.locator('[aria-label="Replay HUD"]')
   for (const id of [M.urineFlowAvg, M.urineFlowMax]) {
@@ -71,4 +77,21 @@ test('a void without peak flow or active time keeps the assumed drawing and unav
   const missing = event.locator('.fact[data-kind="unavailable"]')
   await expect(missing.first().locator('.missing')).toBeVisible()
   await expect(missing.locator('.badge')).toHaveCount(0)
+})
+
+test('the overview shows the Bristol readout when the latest demo session is a combined visit', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  // End the demo at its last combined visit: no volume or flow there (F1), so the latest
+  // readouts lead with the stool, not with a row of unmeasured urine values (H8).
+  const last = data.sessions.findLastIndex(s => s.hasStool && s.hasUrination && s.stool?.bristol != null)
+  const latest = data.sessions[last]!
+  expect(latest.voids[0]?.volumeMl ?? null).toBeNull()
+  data.sessions = data.sessions.slice(0, last + 1)
+  await page.route('**/data/derived.json', r => r.fulfill({ json: data }))
+  await page.goto('/#/')
+  const readouts = page.getByRole('region', { name: 'Latest session readouts' })
+  const bristol = readouts.locator('.readout').filter({ has: page.locator('.readout-label', { hasText: /^Bristol type$/ }) })
+  await expect(bristol).toBeVisible()
+  await expect(bristol).toContainText(String(latest.stool!.bristol))
+  await expect(readouts.locator('.readout-label', { hasText: /^Void volume$/ })).toHaveCount(0)
 })

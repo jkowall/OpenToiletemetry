@@ -131,6 +131,20 @@ describe('validateDataset normalisation', () => {
     expect(s?.stool).toMatchObject({ bristol: 4, tpWads: null, timeToFirstS: null, userFeatures: [], userSymptoms: [] })
   })
 
+  it('fills avgFlowAvailable on a void from a file written before the field existed, by derive\'s rule', () => {
+    const d = base()
+    const s0 = (d.sessions as Record<string, unknown>[])[0] as Record<string, unknown>
+    s0.voids = [
+      { index: 0, qAvgMlS: 15, qMaxMlS: null, flowAvailable: false },
+      { index: 1, qAvgMlS: 15, qMaxMlS: 25, flowAvailable: true },
+      { index: 2, qAvgMlS: 30, qMaxMlS: 25, flowAvailable: false },
+      { index: 3, qAvgMlS: null, qMaxMlS: null, flowAvailable: false },
+      { index: 4, qAvgMlS: 15, qMaxMlS: null, flowAvailable: false, avgFlowAvailable: false },
+    ]
+    const v = validateDataset(d)
+    expect(v.sessions[0]!.voids.map((x) => x.avgFlowAvailable)).toEqual([true, true, false, false, false])
+  })
+
   it('drops entries without an id and duplicates that would break keyed lists', () => {
     const d = base()
     const sessions = d.sessions as unknown[]
@@ -194,6 +208,30 @@ describe('hostile and malformed entries (ui-01, APP-1)', () => {
     expect(one('#ABCDEF')).toBe('#abcdef')
     expect(one('#AbC')).toBe('#aabbcc')
     expect(one(42)).toBeNull()
+  })
+
+  it('keeps only strict hex colour samples with a finite offset, at most 64 (ui-01, O5)', () => {
+    const samples = (colorSamples: unknown) =>
+      validateDataset({ schemaVersion: 1, registry: [], days: [], sessions: [{ id: 'SE-x', voids: [{ key: 'SE-x#v0', index: 0, colorSamples }] }] })
+        .sessions[0]!.voids[0]!.colorSamples
+    expect(
+      samples([
+        { offsetS: 1, hex: '#ABCDEF' },
+        { offsetS: 2, hex: 'red;background-image:url(http://203.0.113.9:9/beacon)' },
+        { offsetS: Number.NaN, hex: '#abcdef' },
+        { offsetS: '3', hex: '#abcdef' },
+        null,
+        { offsetS: 4, hex: '#AbC' },
+      ]),
+    ).toEqual([
+      { offsetS: 1, hex: '#abcdef' },
+      { offsetS: 4, hex: '#aabbcc' },
+    ])
+    expect(samples('#abcdef')).toEqual([])
+    expect(samples(Array.from({ length: 500 }, (_, i) => ({ offsetS: i, hex: '#abcdef' })))).toHaveLength(64)
+    // a file written before the field existed keeps none
+    const old = validateDataset({ schemaVersion: 1, registry: [], days: [], sessions: [{ id: 'SE-x', voids: [{ key: 'SE-x#v0', index: 0 }] }] })
+    expect(old.sessions[0]!.voids[0]!.colorSamples).toBeUndefined()
   })
 
   it('normalises epochs, baselines and metric maps so no view dereferences garbage (APP-1)', () => {

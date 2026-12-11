@@ -24,8 +24,17 @@ export interface UrinePart {
 }
 
 export interface UrineLatent {
-  /** Standing voids carry flow series; seated ones do not. */
-  standing: boolean
+  /**
+   * Whether the device reports flow (urine.flow.avg) for this void. The real account (F1)
+   * carries urine.volume and urine.flow.* only on visits without stool, flow on about 95% of
+   * those; a visit that also has stool never carries them.
+   */
+  flowCaptured: boolean
+  /**
+   * Whether urine.flow.max accompanies urine.flow.avg. About 18% of the real account's flow
+   * voids carry the average without the peak (F2).
+   */
+  maxReported: boolean
   /** One part, or two for a double void. */
   parts: UrinePart[]
   /** Pause between two parts, seconds (0 for a single void). */
@@ -49,9 +58,16 @@ export interface UrineContext {
   sinceWakeH: number
   /** Hours since the previous void. */
   intervalH: number
-  standing: boolean
+  flowCaptured: boolean
+  maxReported: boolean
   doubleVoid: boolean
 }
+
+/**
+ * Flow time divided by active time on a typical real void (F4): the device's active time
+ * includes onset and tail detection, so it runs about 10% longer than volume / average flow.
+ */
+export const FLOW_TO_ACTIVE = 0.91
 
 export function drawUrine(r: Rng, ctx: UrineContext): UrineLatent {
   const intervalFactor = Math.pow(clamp(ctx.intervalH / 2.8, 0.45, 1.6), 0.7)
@@ -83,17 +99,20 @@ export function drawUrine(r: Rng, ctx: UrineContext): UrineLatent {
   })
 
   const flowTime = parts.reduce((s, p) => s + p.flowTimeS, 0)
-  const intermittent = chance(r, 0.07)
-  const stretch = intermittent ? uniform(r, 1.7, 3.2) : uniform(r, 1.03, 1.25)
+  // active time is about flow time / 0.91 (F4: median ratio about 1.10, IQR about 1.06 to
+  // 1.15); a few voids are genuinely interrupted and run much longer
+  const intermittent = chance(r, 0.05)
+  const stretch = intermittent ? uniform(r, 1.5, 2.8) : clamp(normal(r, 1 / FLOW_TO_ACTIVE, 0.065), 1.0, 1.4)
   const activeS = flowTime * stretch
   return {
-    standing: ctx.standing,
+    flowCaptured: ctx.flowCaptured,
+    maxReported: ctx.maxReported,
     parts,
     pauseS: ctx.doubleVoid ? Math.round(uniform(r, 25, 90)) : 0,
     activeS,
     intermittent,
-    preS: Math.round(ctx.standing ? uniform(r, 6, 18) : uniform(r, 15, 45)),
-    postS: Math.round(ctx.standing ? uniform(r, 10, 30) : uniform(r, 25, 90)),
+    preS: Math.round(uniform(r, 6, 30)),
+    postS: Math.round(uniform(r, 10, 60)),
   }
 }
 
@@ -178,11 +197,11 @@ export function drawStool(r: Rng, bss: number, weekend: boolean): StoolLatent {
   const timeToFirstS = Math.round(clamp(lognormal(r, ttfMedian * lingerBoost, 0.45), 8, 900))
   const activeEvacS = Math.round(clamp(lognormal(r, activeMedian, 0.4), 15, 700))
   const wrapUpS = Math.round(clamp(lognormal(r, 70, 0.35), 20, 300))
-  const evacuations = clamp(
-    Math.round(1 + (hard ? 0.8 : looseT ? 2.2 : bss === 5 ? 1.0 : 0.6) * -Math.log(Math.max(r.next(), 1e-9))),
-    1,
-    6,
-  )
+  // F6: the real account reports more than one evacuation on about 73% of stool visits
+  const pSingle = hard ? 0.3 : looseT ? 0.15 : 0.27
+  const evacuations = chance(r, pSingle)
+    ? 1
+    : clamp(2 + Math.round((hard ? 0.6 : looseT ? 1.4 : bss === 5 ? 1.0 : 0.8) * -Math.log(Math.max(r.next(), 1e-9))), 2, 6)
   const wadMean = hard ? 2.2 : bss <= 4 ? 3 : bss === 5 ? 4.2 : bss === 6 ? 6 : 8
   const tpWads = clamp(Math.round(normal(r, wadMean, 1.1)), 1, 15)
 

@@ -29,6 +29,7 @@ function voidRec(sessionId: string, index: number, volumeMl: number): VoidRecord
     osmolality: null,
     colorHex: null,
     flowAvailable: true,
+    avgFlowAvailable: true,
     metrics: {
       'urine.volume': { v: volumeMl, kind: 'measured', src: 'urine.volume' },
       'urine.exit_velocity.peak': { v: 3.2, lo: 2.5, hi: 4.1 },
@@ -54,7 +55,8 @@ function session(id: string, day: string, hour: number, stool: boolean): Derived
     stool: stool
       ? {
           bristol: 4,
-          bristolSource: 'user',
+          // the score card's type, as on the real account (which sends no user-input.bss, F10)
+          bristolSource: 'score',
           buoyancy: 'sinking',
           diameter: 'medium',
           volume: 'medium',

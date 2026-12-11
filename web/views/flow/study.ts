@@ -4,7 +4,7 @@ import { MIN_VALID_VOID_ML, MIN_VOIDS_FOR_FIT } from '../../../src/contracts/mod
 import { fitDrawRange, fittedQmaxAt, qmaxCurve, residualBand } from '#source/ui-core/lib/fit.ts'
 import { flowVoids, voidParam } from '#source/ui-core/lib/flowcurve.ts'
 import { effectiveKind, localClock } from '#source/ui-core/lib/format.ts'
-import { flowPoints, registryIndex, shapeFactors } from '#source/ui-core/lib/shape.ts'
+import { flowPoints, isStoolSession, registryIndex, shapeFactors } from '#source/ui-core/lib/shape.ts'
 import { histogram } from '#source/ui-core/lib/stats.ts'
 
 /** Check the physical fields before handing a partial dataset to the shared plotting
@@ -13,6 +13,12 @@ export function flowStudy(dataset: DerivedDataset) {
   const defs = registryIndex(dataset.registry)
   let total = 0
   let usable = 0
+  // H8: the device never reports flow for urination in a visit that also has stool, so the
+  // same share is also given over voids from sessions without stool. `usable` is the average
+  // and peak pair (the Qmax fit needs it); `avgUsable` is a usable average with or without a
+  // peak, the voids RecordDetail calls usable (H3).
+  const withoutStool = { total: 0, usable: 0, avgUsable: 0 }
+  let withStool = 0
   let excludedFitInput = false
   const activeTimes = new Map<string, MetricValue>()
   let residualReason: string | undefined
@@ -22,22 +28,31 @@ export function flowStudy(dataset: DerivedDataset) {
     return kind === 'measured' && (!mv || mv.v === field) &&
       typeof field === 'number' && Number.isFinite(field) && field >= 0 ? field : null
   }
-  const sessions = dataset.sessions.map(s => ({
-    ...s, voids: s.voids.map(v => {
+  const sessions = dataset.sessions.map(s => {
+    const stool = isStoolSession(s)
+    return { ...s, voids: s.voids.map(v => {
       const avg = measured(v, M.urineFlowAvg, v.qAvgMlS)
       const peak = measured(v, M.urineFlowMax, v.qMaxMlS)
       const volumeMl = measured(v, M.urineVolume, v.volumeMl)
       const flowAvailable = v.flowAvailable && avg !== null && peak !== null && avg > 0 && avg <= peak
+      const avgFlowAvailable = flowAvailable ||
+        ((v.avgFlowAvailable ?? false) && avg !== null && avg > 0 && (peak === null || avg <= peak))
       total++
       if (flowAvailable) usable++
+      if (stool) withStool++
+      else {
+        withoutStool.total++
+        if (flowAvailable) withoutStool.usable++
+        if (avgFlowAvailable) withoutStool.avgUsable++
+      }
       if (v.flowAvailable && (v.volumeMl ?? 0) >= MIN_VALID_VOID_ML && (!flowAvailable || volumeMl === null)) excludedFitInput = true
       const residual = v.metrics[M.urineQmaxResidualZ]
       if (!dataset.qmaxFit && residual?.v === null && residual.reason) residualReason ??= residual.reason
       const activeS = measured(v, M.urineActiveTime, v.activeS)
       activeTimes.set(voidParam({ sessionId: s.id, index: v.index }), { v: activeS, reason: v.metrics[M.urineActiveTime]?.reason ?? 'No usable device active time was supplied.' })
       return { ...v, flowAvailable, volumeMl, activeS }
-    }),
-  }))
+    }) }
+  })
   const source = { ...dataset, sessions }
   const points = flowPoints(source)
   const voids = flowVoids(source).map(v => ({
@@ -75,7 +90,7 @@ export function flowStudy(dataset: DerivedDataset) {
   } else {
     reference = usableFit.qmaxAt300
   }
-  return { total, usable, eligible, points, voids, bins, shapeCount: shapes.length, fit: usableFit, curve: usableFit ? curve : [], band: usableFit ? band : [], reference }
+  return { total, usable, withoutStool, withStool, eligible, points, voids, bins, shapeCount: shapes.length, fit: usableFit, curve: usableFit ? curve : [], band: usableFit ? band : [], reference }
 }
 
 export type FlowStudy = ReturnType<typeof flowStudy>

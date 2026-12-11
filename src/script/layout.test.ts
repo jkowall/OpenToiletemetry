@@ -32,7 +32,7 @@ describe('fitLane', () => {
 })
 
 describe('buildTimeMap', () => {
-  it('with nothing physical: intro, a compressed wrap-up, flush and outro', () => {
+  it('with nothing physical: intro, a compressed idle tail, flush and outro', () => {
     const map = buildTimeMap([], 120, 0)
     expect(map.timeline).toEqual([
       { simT: 0, realT: 0 },
@@ -41,7 +41,7 @@ describe('buildTimeMap', () => {
       { simT: INTRO_S + MAX_IDLE_SIM_S + FLUSH_S + OUTRO_S, realT: 120 },
     ])
     expect(map.flushS).toBe(INTRO_S + MAX_IDLE_SIM_S)
-    expect(map.captions.map((c) => c.text)).toEqual(['Wrap-up 2 min (time compressed)'])
+    expect(map.captions.map((c) => c.text)).toEqual(['Interval before flush 2 min (time compressed)'])
     expect(map.clockHeld).toBe(false)
   })
 
@@ -55,7 +55,7 @@ describe('buildTimeMap', () => {
     expect(map.wrapStartS).toBe(simStart + 20)
     expect(map.captions.map((c) => c.text)).toEqual([
       'Waiting 1 min 40 s (time compressed)',
-      'Wrap-up 3 min (time compressed)',
+      'Interval before flush 3 min (time compressed)',
     ])
     expect(map.captions[0]).toMatchObject({ t0: INTRO_S, t1: simStart })
   })

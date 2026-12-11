@@ -19,6 +19,7 @@
  */
 import type { CaptionEvent, FlushScript } from '../contracts/script.ts'
 import {
+  CAPTION_IDLE_TAIL,
   FLUSH_S,
   INTRO_S,
   MAX_IDLE_SIM_S,
@@ -136,7 +137,9 @@ function wrapUpSimLength(realWrapS: number, paperCount: number): number {
  *                     measured wrap-up of a stool session here (hud.ts stoolWrapUpCaption):
  *                     the drawn remainder below ends at the modeled extrusion, not at the
  *                     measured end of the active evacuation, so it is no wrap-up figure
- *                     for a stool session. Without it the caption states the remainder.
+ *                     for a stool session. Without it (a visit with no stool) the caption
+ *                     states the remainder under CAPTION_IDLE_TAIL, never "Wrap-up": wrap-up
+ *                     is a stool quantity (stool.wrap_up_time), and a pee-only visit has none.
  */
 export function buildTimeMap(
   physical: readonly RealSpan[],
@@ -201,7 +204,7 @@ export function buildTimeMap(
       kind: 'caption',
       t0: simT,
       t1: simT + wrapSimS,
-      text: wrapCaption ?? `Wrap-up ${formatDuration(realWrapS)} (time compressed)`,
+      text: wrapCaption ?? `${CAPTION_IDLE_TAIL} ${formatDuration(realWrapS)} (time compressed)`,
     })
   }
   simT += wrapSimS

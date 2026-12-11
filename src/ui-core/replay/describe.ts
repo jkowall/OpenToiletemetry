@@ -10,6 +10,7 @@
  * 'modeled'.
  */
 import type { DerivedSession, MetricKind, MetricValue } from '../../contracts/derived.ts'
+import { isStoolSession } from '../../contracts/derived.ts'
 import { M } from '../../contracts/metric-ids.ts'
 import { DEFAULT_SHAPE_FACTOR, EXTRUSION_SPEED_CM_S, STOOL_DENSITY, STOOL_DIAMETER_CM, STOOL_MASS_G, URETHRA_ALPHA } from '../../contracts/models.ts'
 import type { Band } from '../../contracts/models.ts'
@@ -29,7 +30,21 @@ import { realClockMeasured } from '../../skins/shared/scene-info.ts'
  * Its modeled metric values are read for their bands; its voids and stool record, when
  * given, for the measured values a replay cap changed (average flow, paper uses).
  */
-export type DescribeSession = (Pick<DerivedSession, 'metrics'> & Partial<Pick<DerivedSession, 'voids' | 'stool'>>) | null | undefined
+export type DescribeSession =
+  | (Pick<DerivedSession, 'metrics'> & Partial<Pick<DerivedSession, 'voids' | 'stool' | 'hasStool'>>)
+  | null
+  | undefined
+
+/**
+ * The session's stool record when the session counts as a stool (isStoolSession, the rule
+ * the compiler draws by), else null. A record that holds only timing (the zero
+ * active-time.poo row the API sends on nearly every visit) is not a stool, so its fields
+ * never describe one. Paper uses are read from the raw record: they are real either way.
+ */
+function stoolOf(session: DescribeSession): NonNullable<DerivedSession['stool']> | null {
+  if (!session || !session.stool) return null
+  return isStoolSession({ hasStool: session.hasStool === true, stool: session.stool }) ? session.stool : null
+}
 
 export interface ReplayFact {
   label: string
@@ -345,8 +360,34 @@ function flowDrawnFaster(ev: UrineEvent, hud: readonly HudItem[] | undefined): b
 }
 
 /**
+ * True when the compiler drew this void faster than measured (flow time over its bound).
+ * Read from UrineEvent.capped; an older script without the field implied it with
+ * flowMeasured false and avgFlowSource 'measured' (which, since the peak may be modeled,
+ * a newer script no longer means).
+ */
+export function isCappedUrine(ev: Pick<UrineEvent, 'capped' | 'flowMeasured' | 'avgFlowSource' | 'peakFlowSource'>): boolean {
+  if (typeof ev.capped === 'boolean') return ev.capped
+  return !ev.flowMeasured && ev.avgFlowSource === 'measured' && ev.peakFlowSource === undefined
+}
+
+/**
+ * True when the average flow the curve is drawn with is the device's own value, drawn as
+ * measured: a measured average (with or without a measured peak) on a void that was not
+ * capped. An older script without avgFlowSource falls back to flowMeasured.
+ */
+function avgFlowDrawnMeasured(ev: UrineEvent): boolean {
+  const source = ev.avgFlowSource ?? (ev.flowMeasured ? 'measured' : undefined)
+  return source === 'measured' && !isCappedUrine(ev)
+}
+
+/** The peak the replay drew: the device's value, unless the script says it was modeled. */
+function peakDrawnMeasured(ev: UrineEvent): boolean {
+  return ev.flowMeasured && ev.peakFlowSource !== 'modeled'
+}
+
+/**
  * Facts for the average flow, from UrineEvent.avgFlowSource when present. A measured
- * badge needs both a device value (flowMeasured) and a usable number; otherwise the
+ * badge needs a device value drawn as measured (not capped) and a usable number; otherwise the
  * list says "Average flow: not measured" with no badge (unavailable), as the dataset
  * does, and lists the rate the drawing used under its own label, never under the
  * urine.flow.avg id: volume / active time is not the average flow (volume / flow time).
@@ -355,10 +396,10 @@ function avgFlowFacts(ev: UrineEvent, avg: number, measuredAvg: number | null = 
   const value = `${fmtNum(avg, 1)} mL/s`
   const usable = finite(avg) && avg > 0
   const source = ev.avgFlowSource ?? (ev.flowMeasured ? 'measured' : undefined)
-  if (ev.flowMeasured && source === 'measured' && usable) return [{ label: 'Average flow', value, kind: 'measured', id: M.urineFlowAvg }]
+  if (avgFlowDrawnMeasured(ev) && usable) return [{ label: 'Average flow', value, kind: 'measured', id: M.urineFlowAvg }]
   // The device measured the average flow, but the replay capped the flow time and drew the
   // stream faster (NUM-02): the measured value stays measured, the drawn one is modeled.
-  if (!ev.flowMeasured && source === 'measured') {
+  if (source === 'measured' && isCappedUrine(ev)) {
     const out: ReplayFact[] = []
     if (measuredAvg !== null && measuredAvg > 0) out.push({ label: 'Average flow', value: `${fmtNum(measuredAvg, 1)} mL/s`, kind: 'measured', id: M.urineFlowAvg })
     if (usable) {
@@ -378,7 +419,7 @@ function avgFlowFacts(ev: UrineEvent, avg: number, measuredAvg: number | null = 
   else if (source === 'active-time') drawn = { label: DRAWN_FLOW_ACTIVE_TIME_LABEL, value, kind: 'derived' }
   else if (source === 'default') drawn = { label: DRAWN_FLOW_DEFAULT_LABEL, value: `${value}${noBandSuffix('an assumed default, not a measurement')}`, kind: 'modeled' }
   else drawn = { label: DRAWN_FLOW_UNKNOWN_SOURCE_LABEL, value: `${value}${noBandSuffix('an assumed default, not a measurement')}`, kind: 'modeled' }
-  if (!usable) return [ev.flowMeasured ? { label: 'Average flow', value: 'not available', kind: 'derived', unavailable: true } : notMeasured]
+  if (!usable) return [ev.flowMeasured || source === 'measured' ? { label: 'Average flow', value: 'not available', kind: 'derived', unavailable: true } : notMeasured]
   // the device reported flow but the drawing used another source: name that source only
   return ev.flowMeasured ? [drawn] : [drawn, notMeasured]
 }
@@ -396,7 +437,9 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   const flowS = flowingSeconds(ev)
   const peak = ev.curve.reduce((m, p) => (p.q > m ? p.q : m), 0)
   const avg = flowS > 0 ? ev.volumeMl / flowS : 0
-  const capped = !ev.flowMeasured && ev.avgFlowSource === 'measured'
+  const capped = ev.avgFlowSource === 'measured' && isCappedUrine(ev)
+  const avgMeasured = avgFlowDrawnMeasured(ev)
+  const peakMeasured = peakDrawnMeasured(ev)
   const drawnFaster = !ev.flowMeasured && ev.avgFlowSource === 'active-time' && flowDrawnFaster(ev, hud)
   const measuredAvg = capped ? measuredAvgFlow(ev, session, hud) : null
   const area = finite(ev.exitAreaMm2) ? ev.exitAreaMm2 : Number.NaN
@@ -407,9 +450,15 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
     bandValue((area * URETHRA_ALPHA.lo) / URETHRA_ALPHA.mid, (area * URETHRA_ALPHA.hi) / URETHRA_ALPHA.mid),
     1,
   )
-  const peakReason = ev.flowMeasured
+  const peakReason = peakMeasured
     ? 'one reconstructed curve; only its shape is assumed, its peak follows the measured peak flow'
     : `one reconstructed curve with the default shape (peak = average / ${DEFAULT_SHAPE_FACTOR})`
+  // F2: the device sent an average without a peak; the peak is the default shape's. It
+  // carries the urine.flow.max id, so the HUD row with that id is not attached again.
+  const peakFacts: ReplayFact[] =
+    avgMeasured && ev.peakFlowSource === 'modeled'
+      ? [{ label: 'Peak flow', value: `${NOT_MEASURED_TEXT} (default shape)`, kind: 'derived', unavailable: true, id: M.urineFlowMax }]
+      : []
   const cappedDrawn: ReplayFact = {
     label: 'Flow time drawn (capped for the replay)',
     value: `${fmtNum(flowS, 1)} s${noBandSuffix('a drawing choice to keep the replay short, not an estimate')}`,
@@ -418,7 +467,7 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   // Flow time is volume / average flow, so it exists only when the device reported the
   // average flow. Without it the dataset's flow time is null: the list says so (no badge)
   // and names the time the stream is drawn for as a drawing choice.
-  const flowTimeFacts: ReplayFact[] = ev.flowMeasured
+  const flowTimeFacts: ReplayFact[] = avgMeasured
     ? [{ label: 'Flow time (volume / average flow)', value: `${fmtNum(flowS, 1)} s`, kind: 'derived' }]
     : capped
       ? measuredAvg !== null && measuredAvg > 0
@@ -446,6 +495,7 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   const facts: ReplayFact[] = [
     { label: 'Volume', value: `${fmtNum(ev.volumeMl, 0)} mL`, kind: 'measured', id: M.urineVolume },
     ...avgFlowFacts(ev, avg, measuredAvg, drawnFaster),
+    ...peakFacts,
     ...flowTimeFacts,
     { label: 'Peak of the drawn curve', value: `${fmtNum(peak, 1)} mL/s${noBandSuffix(peakReason)}`, kind: 'modeled' },
     {
@@ -456,15 +506,21 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
     { label: 'Exit area', value: areaText, kind: 'modeled' },
     ...timingFact,
   ]
-  const paused = ev.t1 - ev.t0 > flowS + 0.05
+  const gapped = ev.t1 - ev.t0 > flowS + 0.05
   return {
     title: `Urination ${ev.voidIndex + 1}`,
     facts,
-    note: paused
-      ? 'Drawn with pauses: the measured active time is longer than the flow time. The curve shape is a reconstruction.'
-      : 'The curve shape is a reconstruction that honours the measured volume.',
+    note: gapped ? DRAWN_WITH_GAP_NOTE : 'The curve shape is a reconstruction that honours the measured volume.',
   }
 }
+
+/**
+ * Note on a void drawn with zero-rate gaps between lobes (H4). The device's usual onset
+ * and tail time is never drawn as a gap; only active time beyond it is, and the gap is a
+ * modeled reading of the active time, not a measured interruption.
+ */
+export const DRAWN_WITH_GAP_NOTE =
+  "Drawn with a gap: active time exceeds flow time by more than the device's usual onset and tail time. The gap and the curve shape are a reconstruction."
 
 /** Appended to a stool length label when the pieces are separate lumps (Bristol 1). */
 export const PELLETS_LENGTH_SUFFIX = ', all pieces combined'
@@ -474,7 +530,7 @@ type BuoyancyClass = (typeof BUOYANCY_CLASSES)[number]
 
 /** The reported buoyancy class: the session record first, else the HUD's measured row. */
 export function reportedBuoyancy(session: DescribeSession, hud: readonly HudItem[] | undefined): BuoyancyClass | null {
-  const own = session?.stool?.buoyancy
+  const own = stoolOf(session)?.buoyancy
   if (typeof own === 'string' && (BUOYANCY_CLASSES as readonly string[]).includes(own)) return own as BuoyancyClass
   const row = (hud ?? []).find((h) => !!h && h.id === M.stoolBuoyancy && h.kind === 'measured')
   const v = typeof row?.value === 'string' ? row.value.trim().toLowerCase() : ''
@@ -547,7 +603,7 @@ function describeStool(
   // length = 4 V / (pi d^2), as the compiler computes it: band from the volume and diameter bands
   const usable = (mv: MetricValue | undefined): MetricValue | undefined =>
     mv !== undefined && (finite(mv.v) || bandOf(mv) !== null) ? mv : undefined
-  const looseReason = looseStoolLengthReason({ metrics, stool: session?.stool ?? null })
+  const looseReason = looseStoolLengthReason({ metrics, stool: stoolOf(session) })
   const lengthMv =
     usable(metrics[M.stoolLength]) ??
     (volumeMv && dBand && dBand.lo > 0 && finite(volumeMv.lo) && finite(volumeMv.hi)
@@ -739,7 +795,7 @@ export function describeEvents(
   const clockKnown = script.realDurationS === undefined
     ? !(script.hud ?? []).some((h) => !!h && h.id === 'hud.session.clock' && typeof h.value === 'string' && /^\s*not measured/i.test(h.value))
     : realClockMeasured({ hud: script.hud ?? [], realDurationS: script.realDurationS })
-  const ttf = session?.stool?.timeToFirstS
+  const ttf = stoolOf(session)?.timeToFirstS
   const placementModeled = (ev: ScriptEvent, realT0: number): boolean => {
     if (!clockKnown) return true
     switch (ev.kind) {
@@ -800,8 +856,10 @@ export function describeEvents(
     }
   })
   return items.map((item) => {
-    const extra = attached.get(item.index)
-    return extra ? { ...item, facts: [...item.facts, ...extra] } : item
+    // a HUD readout whose id the event's own facts already state is not listed twice
+    const own = new Set(item.facts.map((f) => f.id).filter((id): id is string => typeof id === 'string'))
+    const extra = (attached.get(item.index) ?? []).filter((f) => f.id === undefined || !own.has(f.id))
+    return extra.length > 0 ? { ...item, facts: [...item.facts, ...extra] } : item
   })
 }
 

@@ -9,7 +9,7 @@ import type { DerivedDataset, DerivedSession, MetricDef, StoolRecord } from '../
 import { M } from '../../contracts/metric-ids.ts'
 import { derive } from '../../derive/index.ts'
 import { isStoolSession as deriveIsStoolSession } from '../../derive/metrics/types.ts'
-import { generateSessions, metric, rawSession, rng, UTC_SETTINGS } from '../../derive/testing.ts'
+import { generateHostileSessions, generateSessions, metric, rawSession, rng, UTC_SETTINGS } from '../../derive/testing.ts'
 import { validateDataset } from './data.ts'
 import { bristolCalendar, isStoolSession, observedNumber, ordinalWindows, stoolHourCounts, stoolSessions } from './shape.ts'
 
@@ -73,8 +73,10 @@ describe('stool-presence rule (g3r-004)', () => {
   })
 
   it('agrees with derive on generated raw sessions', () => {
-    const ds = derive(generateSessions(300, 7), UTC_SETTINGS, OPTS)
-    for (const s of ds.sessions) expect(isStoolSession(s)).toBe(deriveIsStoolSession(s))
+    for (const raw of [generateSessions(300, 7), generateHostileSessions(300, 7)]) {
+      const ds = derive(raw, UTC_SETTINGS, OPTS)
+      for (const s of ds.sessions) expect(isStoolSession(s)).toBe(deriveIsStoolSession(s))
+    }
   })
 })
 

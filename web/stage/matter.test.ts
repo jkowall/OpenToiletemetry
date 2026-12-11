@@ -1,5 +1,4 @@
 import * as T from 'three'
-import { readFileSync } from 'node:fs'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
 import { compileForDataset } from '#source/ui-core/replay/compile.ts'
 import { narrativeScript } from '../lib/narrative.ts'
@@ -13,6 +12,7 @@ import { createMatter } from './matter.ts'
 import { createCeramics } from './porcelain.ts'
 import { BowlContacts } from './bowl-contacts.ts'
 import { bowlRadius, bowlProfile, SEAT_RISE, ringAt } from './profile.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
 function fixture(index: number, t = 0) {
   const script = FIXTURE_SCRIPTS[index]!
@@ -23,7 +23,7 @@ function fixture(index: number, t = 0) {
 }
 
 function sinkingDemo() {
-  const data: DerivedDataset = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8'))
+  const data: DerivedDataset = STAGE_EXAMPLES
   const session = data.sessions.find(s => s.stool?.bristol === 4 && s.stool.activeEvacuationS === 187)!
   const compiled = compileForDataset(session, data)
   if (!compiled.ok) throw Error(compiled.error)
@@ -538,7 +538,7 @@ it('renders a continuous column to impact for positive flow below the particle q
 })
 
 it('keeps the compact Bristol 5 shell facing outward while the flush moves it towards the intake', () => {
-  const data = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')) as DerivedDataset
+  const data = STAGE_EXAMPLES
   const visit = data.sessions.find(s => s.id.startsWith('SE-ebe92487'))!
   const result = compileForDataset(visit, data)
   if (!result.ok) throw Error(result.error)

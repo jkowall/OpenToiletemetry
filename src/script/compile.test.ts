@@ -35,6 +35,7 @@ import { FIXTURE_CONTEXT, FIXTURE_SCRIPTS, FIXTURE_SESSIONS } from './fixtures.t
 import { integrateCurve } from './flow.ts'
 import { flushWindowTicks } from './tail.ts'
 import { TEST_START, makeContext, makeSession, makeStool, makeVoid } from './testing.ts'
+import { planVoid } from './urine.ts'
 import { validateScript } from './validate.ts'
 
 const ctx = makeContext()
@@ -90,13 +91,15 @@ describe('fixtures', () => {
     expect(Math.max(...urine!.curve.map((p) => p.q))).toBeCloseTo(22.4, 6)
   })
 
-  it('2: seated combined session, void without flow then two Bristol 4 evacuations and 3 wads', () => {
+  it('2: seated combined session, a captioned urination without volume, then two Bristol 4 evacuations and 3 wads', () => {
     const script = FIXTURE_SCRIPTS[1]!
     expect(script.posture).toBe('seated')
-    const [urine] = ofKind(script, 'urine')
-    expect(urine!.flowMeasured).toBe(false)
-    expect(urine!.volumeMl).toBe(260)
-    // No flow series: the active time is the only timing the data supports.
+    // F1: the device reports no volume or flow for a urination in a visit with stool, so no
+    // stream is drawn; the caption lasts the measured active time (O1). This fixture used
+    // to carry a 260 mL volume, a shape the real account never produces.
+    expect(ofKind(script, 'urine')).toHaveLength(0)
+    const urine = ofKind(script, 'caption').find((c) => c.text.startsWith('Urination detected'))
+    expect(urine!.text).toBe('Urination detected, volume not measured')
     expect(urine!.t1 - urine!.t0).toBeCloseTo(21.5, 9)
 
     const stools = ofKind(script, 'stool')
@@ -210,13 +213,16 @@ describe('urine', () => {
     expect(urine!.t1 - urine!.t0).toBeCloseTo(30, 9)
   })
 
-  it('splits into two lobes with a pause when the active time exceeds T by more than 10%', () => {
+  it('splits into two lobes with a gap only beyond the expected active time, and draws only the excess', () => {
+    // T = 30 s; the device's usual overhead makes the expected active time 30 / 0.91.
+    // 40 s is above 1.15 x that, so two lobes; the gap is 40 - 30 / 0.91, never 40 - 30.
     const v = makeVoid({ volumeMl: 300, qAvgMlS: 10, qMaxMlS: 18, activeS: 40 })
     const [urine] = ofKind(compile(makeSession({ voids: [v] }), ctx), 'urine')
-    expect(urine!.t1 - urine!.t0).toBeCloseTo(40, 9)
-    // 60% of the flow time, then a 10 s pause, then the remaining 40%.
+    const gapS = 40 - 30 / 0.91
+    expect(urine!.t1 - urine!.t0).toBeCloseTo(30 + gapS, 9)
+    // 60% of the flow time, then the gap, then the remaining 40%.
     const pauseStart = urine!.t0 + 18
-    const pauseEnd = pauseStart + 10
+    const pauseEnd = pauseStart + gapS
     expect(sampleCurve(urine!.curve, pauseStart - 3)).toBeGreaterThan(0)
     expect(sampleCurve(urine!.curve, pauseStart + 0.01)).toBe(0)
     expect(sampleCurve(urine!.curve, (pauseStart + pauseEnd) / 2)).toBe(0)
@@ -228,19 +234,40 @@ describe('urine', () => {
     expect(integrateCurve(firstLobe)).toBeCloseTo(180, 6)
   })
 
-  it('splits into three lobes when the active time exceeds T by more than 60%', () => {
-    const v = makeVoid({ volumeMl: 300, qAvgMlS: 10, qMaxMlS: 18, activeS: 50 })
+  it('splits into three lobes above 1.6 x the expected active time', () => {
+    const v = makeVoid({ volumeMl: 300, qAvgMlS: 10, qMaxMlS: 18, activeS: 60 })
     const [urine] = ofKind(compile(makeSession({ voids: [v] }), ctx), 'urine')
-    expect(urine!.t1 - urine!.t0).toBeCloseTo(50, 9)
-    // Lobes of 15, 9 and 6 s with two 10 s pauses.
-    const zeroRuns = [urine!.t0 + 15 + 5, urine!.t0 + 15 + 10 + 9 + 5]
+    // Two equal gaps share the excess over the expected active time 30 / 0.91.
+    const gapS = (60 - 30 / 0.91) / 2
+    expect(urine!.t1 - urine!.t0).toBeCloseTo(30 + 2 * gapS, 9)
+    // Lobes of 15, 9 and 6 s.
+    const zeroRuns = [urine!.t0 + 15 + gapS / 2, urine!.t0 + 15 + gapS + 9 + gapS / 2]
     for (const t of zeroRuns) expect(sampleCurve(urine!.curve, t)).toBe(0)
-    for (const t of [urine!.t0 + 5, urine!.t0 + 29, urine!.t0 + 47]) {
+    for (const t of [urine!.t0 + 5, urine!.t0 + 15 + gapS + 4.5, urine!.t1 - 3]) {
       expect(sampleCurve(urine!.curve, t)).toBeGreaterThan(0)
     }
     expect(integrateCurve(urine!.curve)).toBeCloseTo(300, 6)
     // The measured peak is reached in every lobe.
     expect(Math.max(...urine!.curve.map((p) => p.q))).toBeCloseTo(18, 4)
+  })
+
+  it("never draws the device's usual onset and tail time as a gap (H4, F4)", () => {
+    // V 300, Qavg 15, Qmax 25: T = 20 s, expected active time 20 / 0.91 = 21.98 s
+    const at = (activeS: number) =>
+      ofKind(compile(makeSession({ voids: [makeVoid({ volumeMl: 300, qAvgMlS: 15, qMaxMlS: 25, activeS })] }), ctx), 'urine')[0]!
+    // the real median ratio (0.91) and the IQR (0.87 .. 0.94) all draw one lobe of T
+    for (const activeS of [20 / 0.94, 20 / 0.91, 22.2, 20 / 0.87, 23]) {
+      const ev = at(activeS)
+      expect(ev.t1 - ev.t0, String(activeS)).toBeCloseTo(20, 9)
+      expect(planVoid(makeVoid({ volumeMl: 300, qAvgMlS: 15, qMaxMlS: 25, activeS }))).toMatchObject({ pauseS: 0, lobeDurationsS: [20] })
+    }
+    // beyond the margin only the excess is a gap
+    const p30 = planVoid(makeVoid({ volumeMl: 300, qAvgMlS: 15, qMaxMlS: 25, activeS: 30 }))
+    expect(p30.kind === 'void' && p30.lobeDurationsS.length).toBe(2)
+    expect(p30.kind === 'void' && p30.pauseS).toBeCloseTo(30 - 20 / 0.91, 9)
+    const p75 = planVoid(makeVoid({ volumeMl: 300, qAvgMlS: 15, qMaxMlS: 25, activeS: 20 / 0.75 }))
+    expect(p75.kind === 'void' && p75.lobeDurationsS.length).toBe(2)
+    expect(p75.kind === 'void' && p75.pauseS).toBeCloseTo(20 / 0.75 - 20 / 0.91, 9)
   })
 
   it('draws one continuous lobe when the pauses would not fit inside the session', () => {
@@ -759,11 +786,13 @@ describe('HUD', () => {
 
   it('windows each item to the event it describes', () => {
     const script = FIXTURE_SCRIPTS[1]!
-    const [urine] = ofKind(script, 'urine')
+    // the urination has no volume (F1): its items window to its caption
+    const urine = ofKind(script, 'caption').find((c) => c.text.startsWith('Urination detected'))
     const stools = ofKind(script, 'stool')
     const [flush] = ofKind(script, 'flush')
     const byId = new Map(script.hud.map((h) => [h.id, h]))
-    expect(byId.get(M.urineVolume)).toMatchObject({ t0: urine!.t0, t1: urine!.t1 })
+    expect(byId.get(M.urineVolume)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: 'not measured' })
+    expect(byId.get(M.urineActiveTime)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: '21.5', kind: 'measured' })
     expect(byId.get(M.stoolBristol)).toMatchObject({ t0: stools[0]!.t0, t1: stools[1]!.t1 })
     expect(byId.get(M.stoolTpWads)).toMatchObject({ t0: stools[1]!.t1, t1: flush!.t })
     expect(byId.get(M.sessionDuration)!.t0).toBeUndefined()

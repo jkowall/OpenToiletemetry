@@ -248,9 +248,10 @@ describe('validateScript', () => {
   })
 
   it('reports several violations at once', () => {
+    // fixture 1 draws stool but no stream (its urination has no volume, F1)
     const script = copy(1)
     script.seed = 0
-    first(script, 'urine').curve[0]!.q = 1
+    script.hud[0]!.label = ''
     first(script, 'stool').pieceDensity = []
     expect(validateScript(script).length).toBeGreaterThanOrEqual(3)
   })

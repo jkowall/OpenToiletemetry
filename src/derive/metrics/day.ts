@@ -13,6 +13,7 @@ import { OSMOLALITY_UNIT_HEDGE } from './void.ts'
 import {
   STOOL_PRESENCE_INPUTS,
   STOOL_PRESENCE_TEXT,
+  VOLUME_NOT_REPORTED_WITH_STOOL,
   defineMetric,
   isStoolSession,
   type DayInput,
@@ -56,6 +57,33 @@ function voidVolumes(i: DayInput): number[] {
   const out: number[] = []
   for (const v of i.voids) if (v.record.volumeMl !== null) out.push(v.record.volumeMl)
   return out
+}
+
+/**
+ * Why the day has no volume total, split by cause (F1): voids in sessions with stool whose
+ * volume row is absent, where the device reports no volume, versus any other void without a
+ * volume (missing in a session without stool, or a supplied row that was invalid or
+ * negative, wherever it is: a rejected reading is never called a device omission), e.g. "2 of 5 voids are in sessions with stool (the device reports no volume
+ * there); 1 of 5 voids have no volume".
+ */
+function missingVolumeReason(i: DayInput): string {
+  const m = i.voids.length
+  let withStool = 0
+  let other = 0
+  for (const v of i.voids) {
+    if (v.record.volumeMl !== null) continue
+    // only an ABSENT row in a stool session is the systematic omission; derive gives that
+    // void exactly this reason, and a supplied but rejected row keeps its parse reason
+    if (v.stoolSession && v.record.metrics?.[M.urineVolume]?.reason === VOLUME_NOT_REPORTED_WITH_STOOL) withStool++
+    else other++
+  }
+  const parts: string[] = []
+  if (withStool > 0) {
+    const where = withStool === 1 ? 'is in a session' : 'are in sessions'
+    parts.push(`${withStool} of ${m} voids ${where} with stool (the device reports no volume there)`)
+  }
+  if (other > 0) parts.push(`${other} of ${m} voids have no volume`)
+  return parts.join('; ')
 }
 
 function medianOver(values: number[], what: string): MetricValue {
@@ -175,7 +203,7 @@ export const DAY_METRICS: readonly MetricEntry<DayInput>[] = [
       label: 'Daily voided volume',
       unit: 'mL',
       description:
-        'Sum of device-captured void volumes. Only shown on days with good coverage, and only when every void of the day has a volume: a partial sum is never shown as the day total.',
+        'Sum of device-captured void volumes. Only shown on days with good coverage, and only when every void of the day has a volume: a partial sum is never shown as the day total. The device reports no volume for urination in a visit that also has stool, so a day with such a visit has no total, and the reason says so.',
       formula: 'sum of void volumes (device-captured)',
       inputs: [M.urineVolume],
       guard: 'not inside an observed gap; coverageOk and every void of the day has a volume',
@@ -184,7 +212,7 @@ export const DAY_METRICS: readonly MetricEntry<DayInput>[] = [
       if (!i.coverageOk) return none(NOT_COVERED)
       const vols = voidVolumes(i)
       const unknown = i.voids.length - vols.length
-      if (unknown > 0) return none(`${unknown} of ${i.voids.length} voids have no volume`)
+      if (unknown > 0) return none(missingVolumeReason(i))
       if (vols.length === 0) return none('no void volumes this day')
       return exactTotal(vols)
     },
@@ -293,7 +321,8 @@ export const DAY_METRICS: readonly MetricEntry<DayInput>[] = [
       id: M.dayColorBStarMedian,
       label: 'Median colour yellowness (b*)',
       unit: '1',
-      description: 'Median CIELAB b* of the day voids.',
+      description:
+        'Median CIELAB b* of the day voids. Each void b* is itself read from the CIELAB median of that void urine.color.avg samples, so this is a median of per-void medians.',
       formula: 'median over voids',
       inputs: [M.urineColorBStar],
       guard: 'at least 1 value',

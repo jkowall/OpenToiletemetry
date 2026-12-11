@@ -19,7 +19,7 @@ const registry: MetricDef[] = [
 ]
 
 const voidRec = (sid: string, index: number, vol: number | null, t: string | null): VoidRecord => ({
-  key: `${sid}#v${index}`, index, t, volumeMl: vol, qAvgMlS: null, qMaxMlS: null, activeS: null, osmolality: null, colorHex: null, flowAvailable: false,
+  key: `${sid}#v${index}`, index, t, volumeMl: vol, qAvgMlS: null, qMaxMlS: null, activeS: null, osmolality: null, colorHex: null, flowAvailable: false, avgFlowAvailable: false,
   metrics: {
     'urine.volume': vol === null ? { v: null, reason: 'missing' } : { v: vol },
     'urine.flow.max': { v: 12.5 },

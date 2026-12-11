@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import * as T from 'three'
 import { describe, expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
@@ -12,8 +11,9 @@ import { createMatter } from './matter.ts'
 import { bowlProfile, SEAT_RISE } from './profile.ts'
 import { createCeramics } from './porcelain.ts'
 import { cameraForScene, placeCamera } from './camera.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const dataset = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')) as DerivedDataset
+const dataset = STAGE_EXAMPLES
 function demo(prefix: string) {
   const session = dataset.sessions.find(s => s.id.startsWith('SE-' + prefix))!
   const compiled = compileForDataset(session, dataset)

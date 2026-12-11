@@ -1,4 +1,4 @@
-import { canvasText, downloadBytes, expect, identifyingTexts, openReplay, recordCanvasText, test } from './support.ts'
+import { canvasText, downloadBytes, expect, identifyingTexts, openReplay, recordCanvasText, serveStageExamples, test } from './support.ts'
 import { planFrames } from '../src/export/plan.ts'
 import { decodeGif } from '../src/export/testing.ts'
 import { NON_AFFILIATION_SHORT, RECONSTRUCTION_NOTE } from '../src/contracts/legal.ts'
@@ -40,6 +40,7 @@ test('the sparse PNG gives the stage at least 78% of its exported width', async 
   expect(size.rail).toBeLessThanOrEqual(size.width * .22)
 })
 test('the 1600 px Trap PNG contains the complete resting Bristol 3 pile', async ({ page }) => {
+  await serveStageExamples(page)
   const replay = await openReplay(page, 'SE-2cad6bce-4fa1-89d9-50a8-3a6a424b0c47')
   await replay.getByLabel('Camera preset').selectOption('trap')
   await replay.getByRole('slider', { name: 'Replay time' }).fill('31.42')

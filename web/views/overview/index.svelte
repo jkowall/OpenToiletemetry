@@ -12,7 +12,7 @@
   import Replay from '../../replay/Replay.svelte'
   import { latestReadouts, sessionStamp, sessionType } from '../session/records.ts'
   import Activity from './Activity.svelte'
-  import { coverageCounts } from '../../lib/coverage.ts'
+  import { coverageCounts, NO_FLOW_WITH_STOOL, stoolFreeFlowCoverage } from '../../lib/coverage.ts'
 
   let { dataset }: { dataset: DerivedDataset; id?: string } = $props()
 
@@ -30,14 +30,31 @@
     [M.lifetimeStoolLength, 'Estimated stool length', 'm'],
   ] as const
   const counts = $derived(coverageCounts(dataset.days))
+  const stoolFree = $derived(stoolFreeFlowCoverage(dataset.sessions))
   // Release C4: coverageOk is a timing check, not field completeness; both are reported.
-  const coverage = $derived([
+  const coverage = $derived<(readonly [string, string | null])[]>([
     ['Days with sessions', `${dataset.coverage.daysWithSessions} of ${dataset.coverage.daysTotal}`],
     ['Days meeting timing coverage', String(counts.met)],
     ['Of those, days with a volume for every void', `${counts.withVolumes} of ${counts.met}`],
     ['Days in observed gaps', String(dataset.days.filter(d => d.inGap).length)],
-    ['Voids with usable flow', dataset.coverage.flowCoverage === null ? null : fmtPercent(dataset.coverage.flowCoverage)],
-  ] as const)
+    // flowCoverage counts the pair only; avgFlowCoverage counts a usable average with or
+    // without a peak (H3). A file written before avgFlowCoverage existed omits that row.
+    ['Voids with average and peak flow', dataset.coverage.flowCoverage === null ? null : fmtPercent(dataset.coverage.flowCoverage)],
+    ...(dataset.coverage.avgFlowCoverage === undefined ? [] : [
+      ['Voids with average flow',
+        dataset.coverage.avgFlowCoverage === null ? null : fmtPercent(dataset.coverage.avgFlowCoverage)] as const,
+    ]),
+    // H8: the device reports no flow when stool is present, so the share is also given
+    // over voids from sessions without stool (only when there are voids with stool). Each
+    // label names what it counts: the average and peak pair, and a usable average with or
+    // without a peak (H3: about 18% of real flow voids have no peak).
+    ...(stoolFree.withStool ? [
+      ['Of voids in sessions without stool, with average and peak flow',
+        stoolFree.share === null ? null : fmtPercent(stoolFree.share)] as const,
+      ['Of voids in sessions without stool, with average flow',
+        stoolFree.avgShare === null ? null : fmtPercent(stoolFree.avgShare)] as const,
+    ] : []),
+  ])
 </script>
 
 <div class="overview">
@@ -108,6 +125,7 @@
           <div><dt>{label}</dt><dd>{#if text !== null}<span>{text}</span> <Badge kind="derived" />{:else}<span>No voids with coverage data.</span>{/if}</dd></div>
         {/each}
       </dl>
+      {#if stoolFree.withStool}<p class="dropped" data-testid="flow-with-stool-note">{NO_FLOW_WITH_STOOL}</p>{/if}
       {#if dropped}<p class="dropped" data-testid="sessions-dropped"><Badge kind="derived" /> {dropped}</p>{/if}
     </Panel>
   </div>
