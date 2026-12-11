@@ -4,11 +4,13 @@
  * See docs/METRIC_SPEC.md, "Normalisation".
  */
 import type {
+  ColorSample,
   DerivedSession,
   MetricValue,
   StoolRecord,
   VoidRecord,
 } from '../contracts/derived.ts'
+import { MAX_COLOR_SAMPLES, decimateEvenly } from '../contracts/derived.ts'
 import type { Settings } from '../contracts/settings.ts'
 import {
   THRONE_SERIES as S,
@@ -322,10 +324,26 @@ const PER_VOID = {
 interface VoidColour {
   hex: Fact<string>
   lab: Fact<Lab>
+  /** the valid samples the summary was taken from, in (timestamp, index) order */
+  samples: { at: Instant; hex: string }[]
 }
 
 function colourMissing(reason: string, isAbsent = false): VoidColour {
-  return isAbsent ? { hex: absent(reason), lab: absent(reason) } : { hex: missing(reason), lab: missing(reason) }
+  return isAbsent
+    ? { hex: absent(reason), lab: absent(reason), samples: [] }
+    : { hex: missing(reason), lab: missing(reason), samples: [] }
+}
+
+/**
+ * VoidRecord.colorSamples (O5): the valid samples with a usable instant, as seconds from
+ * the void's instant (millisecond precision), spread evenly down to MAX_COLOR_SAMPLES.
+ */
+function colourSamplesFrom(samples: readonly { at: Instant; hex: string }[], voidAt: Instant): ColorSample[] {
+  if (!Number.isFinite(voidAt.ms)) return []
+  const timed = samples
+    .filter((x) => Number.isFinite(x.at.ms))
+    .map((x) => ({ offsetS: Math.round(x.at.ms - voidAt.ms) / 1000, hex: x.hex }))
+  return decimateEvenly(timed, MAX_COLOR_SAMPLES)
 }
 
 function plural(n: number, word: string): string {
@@ -341,11 +359,11 @@ function plural(n: number, word: string): string {
  */
 function summariseColour(rows: readonly Row[], windowNote: string): VoidColour {
   const series = S.urineColor
-  const valid: { hex: string; lab: Lab }[] = []
+  const valid: { hex: string; lab: Lab; at: Instant }[] = []
   for (const r of rows) {
     const hex = normaliseHex(r.value)
     const lab = hex === null ? null : hexToLab(hex)
-    if (hex !== null && lab !== null) valid.push({ hex, lab })
+    if (hex !== null && lab !== null) valid.push({ hex, lab, at: r.at })
   }
   const summary = summariseLab(valid.map((v) => v.lab))
   if (summary === null) return colourMissing(`${series}: 0 valid of ${plural(rows.length, 'sample')}`)
@@ -355,6 +373,7 @@ function summariseColour(rows: readonly Row[], windowNote: string): VoidColour {
   return {
     hex: fact(valid[summary.medoid]!.hex, `${series} (medoid of ${counts}${window})`),
     lab: fact(summary.median, `${series} (CIELAB median of ${counts}${window})`),
+    samples: valid.map((v) => ({ at: v.at, hex: v.hex })),
   }
 }
 
@@ -489,6 +508,7 @@ function buildVoidFacts(
         activeS: facts.activeS.value,
         osmolality: facts.osmolality.value,
         colorHex: facts.colorHex.value,
+        colorSamples: colourSamplesFrom(colours[k]!.samples, at),
         flowAvailable: qAvg !== null && qMax !== null && qAvg > 0 && qMax > 0 && qAvg <= qMax,
         // F2: about 18% of real flow voids carry urine.flow.avg without urine.flow.max; the
         // average is still a measurement, unless a present peak contradicts it

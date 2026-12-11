@@ -80,8 +80,9 @@ function positiveOr(x: unknown, fallback: number): number {
  *  - seated when the record did not come from the device (a photo, a manual entry or an
  *    unrecognised type): nothing observed the posture, so the fallback is assumed and the
  *    HUD's record-source item says so;
- *  - otherwise standing when any void has flowAvailable, since the device reports flow on
- *    pee-only visits only;
+ *  - otherwise standing when any void has a usable average flow (avgFlowAvailable, which
+ *    the pair flowAvailable implies), since the device reports flow on pee-only visits
+ *    only (an average without a peak is still flow, F2);
  *  - otherwise seated.
  */
 export function resolvePosture(
@@ -91,7 +92,7 @@ export function resolvePosture(
   if (setting === 'standing' || setting === 'seated') return setting
   if (isStoolSession(session)) return 'seated'
   if (session.type !== undefined && sessionSource(session.type) !== 'device') return 'seated'
-  return (session.voids ?? []).some((v) => v.flowAvailable) ? 'standing' : 'seated'
+  return (session.voids ?? []).some((v) => v.flowAvailable || v.avgFlowAvailable === true) ? 'standing' : 'seated'
 }
 
 /**
@@ -139,9 +140,10 @@ const PLACE_EPS_S = 1e-9
 /**
  * Place the voids on the real clock, in index order.
  *
- * VoidRecord.t is the timestamp exactly as delivered; the API does not document whether
- * it marks the start or the end of the void (src/contracts/derived.ts, clarifications).
- * The rule, per void:
+ * VoidRecord.t is the timestamp of the void's urine.volume row. The API does not document
+ * it, but the real-account probe (F4) found it marks the void START, usually at the
+ * session start itself; the as-end reading below remains a guard for rows that would
+ * overrun the session. The rule, per void:
  *
  *  1. t is read as the START of the void.
  *  2. If start + duration overruns the session (by more than
@@ -344,7 +346,10 @@ export const compile: CompileFn = (session, ctx) => {
       addCaption({ kind: 'caption', t0, t1, text: CAPTION_VOLUME_NOT_MEASURED })
       return { plan, event: null, t0, t1, timing }
     }
-    const event = buildUrineEvent(plan, t0, exitArea, timing)
+    // Colour samples are timed from the void's instant (its row, else the session start);
+    // the event carries them from its drawn start, on the same real clock.
+    const instantS = voidOffsetS(session, plan.source) ?? 0
+    const event = buildUrineEvent(plan, t0, exitArea, timing, instantS - voidStartsS[i]!)
     entries.push({ ev: event, source: plan.source.index })
     if (timing !== 'delivered') {
       addCaption({

@@ -129,8 +129,47 @@ export interface VoidRecord {
    * flow time, the intermittency proxy and the mean exit speed. flowAvailable implies it.
    */
   avgFlowAvailable: boolean
+  /**
+   * The void's valid urine.color.avg samples (the same window as colorHex, VOID
+   * CONSTRUCTION), normalised '#rrggbb' lowercase, in time order, spread evenly down to at
+   * most MAX_COLOR_SAMPLES (first and last kept). offsetS is seconds from the void's
+   * instant: its urine.volume row (t), else the session start. Empty when the void has no
+   * valid colour sample. Optional: a dataset written before the field existed has none.
+   * Every raw row stays in rawSeries.
+   */
+  colorSamples?: ColorSample[]
   /** void-scope metric values keyed by metric id */
   metrics: Record<string, MetricValue>
+}
+
+/** One measured colour sample of a void (VoidRecord.colorSamples). */
+export interface ColorSample {
+  offsetS: number
+  /** '#rrggbb' lowercase */
+  hex: string
+}
+
+/**
+ * At most this many colour samples are kept per void (VoidRecord.colorSamples) and per
+ * urine event (UrineEvent.colorSamples): enough for the stream colour to follow the
+ * series, while a real void (up to about 490 samples) stays small in derived.json.
+ */
+export const MAX_COLOR_SAMPLES = 64
+
+/**
+ * Keep at most `max` items, spread evenly over the list and always keeping the first and
+ * the last (index round(k (n - 1) / (max - 1))). Order is preserved; a list that already
+ * fits is returned as a copy. Pure and deterministic.
+ */
+export function decimateEvenly<T>(items: readonly T[], max: number): T[] {
+  const n = items.length
+  const m = Math.floor(max)
+  if (n <= m) return [...items]
+  if (m <= 0) return []
+  if (m === 1) return [items[0]!]
+  const out: T[] = []
+  for (let k = 0; k < m; k++) out.push(items[Math.round((k * (n - 1)) / (m - 1))]!)
+  return out
 }
 
 /**

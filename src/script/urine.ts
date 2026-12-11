@@ -3,8 +3,12 @@
  *
  * Eligibility and timing follow the header of src/contracts/script.ts:
  *  - a void with a volume becomes a UrineEvent whose flow time is ALWAYS T = V / Qavg;
+ *  - the device's average flow is used whenever it is reported, also without a peak (about
+ *    18% of real flow voids, F2); the peak is then modeled from the default shape;
  *  - a void without a volume becomes a caption, never a physical event;
- *  - measured active time beyond T becomes pauses between lobes, never a slower curve.
+ *  - active time is normally about T / 0.91 (the device's onset and tail detection, F4),
+ *    and that overhead is never drawn; only active time beyond it, by more than a
+ *    margin, becomes gaps between lobes, never a slower curve.
  *
  * One bound keeps the replay finite: a void is never drawn for longer than
  * MAX_VOID_DRAWN_S. Real voids are far shorter, so this only meets corrupt or extreme
@@ -14,7 +18,10 @@
  * curve still integrates to the measured volume.
  */
 import type { VoidRecord } from '../contracts/derived.ts'
+import { MAX_COLOR_SAMPLES, decimateEvenly } from '../contracts/derived.ts'
 import type { CurvePoint, UrineEvent } from '../contracts/script.ts'
+
+type ColorSampleOnEvent = NonNullable<UrineEvent['colorSamples']>[number]
 import {
   DEFAULT_SHAPE_FACTOR,
   DEFAULT_URINE_HEX,
@@ -23,10 +30,11 @@ import {
 import {
   CURVE_SAMPLES,
   DEFAULT_QAVG_ML_S,
+  EXPECTED_ACTIVE_FLOW_RATIO,
   LOBE_FRACTIONS,
   LOBE_SAMPLES,
-  LOBE_SPLIT_RATIO,
-  LOBE_TRIPLE_RATIO,
+  LOBE_SPLIT_MARGIN,
+  LOBE_TRIPLE_MARGIN,
   MAX_VOID_DRAWN_S,
   UNMEASURED_VOID_CAPTION_S,
 } from './constants.ts'
@@ -39,13 +47,19 @@ export interface MeasuredVoidPlan {
   volumeMl: number
   qAvgMlS: number
   qMaxMlS: number
-  /** true when Qavg and Qmax are the device values */
+  /** true when Qavg and Qmax are BOTH the device values (the pair, flowAvailable) */
   flowMeasured: boolean
   /**
-   * Where Qavg came from: the device ('measured'), V / active time ('active-time') or
-   * the contract default of DEFAULT_QAVG_ML_S ('default'). Copied to the event.
+   * Where Qavg came from: the device ('measured', also when it sent no peak), V / active
+   * time ('active-time') or the contract default of DEFAULT_QAVG_ML_S ('default'). Copied
+   * to the event.
    */
   avgFlowSource: NonNullable<UrineEvent['avgFlowSource']>
+  /**
+   * Where Qmax came from: the device ('measured'), or Qavg / DEFAULT_SHAPE_FACTOR
+   * ('modeled') when the device sent no usable peak. Copied to the event.
+   */
+  peakFlowSource: NonNullable<UrineEvent['peakFlowSource']>
   /**
    * true when the device delivered an average and a peak flow that contradict each other
    * (average above peak, or not positive) although it flagged the flow as available. The
@@ -86,17 +100,34 @@ function isPositive(x: number | null | undefined): x is number {
   return typeof x === 'number' && Number.isFinite(x) && x > 0
 }
 
-/** The device flow values, re-checked rather than trusted from the flag alone. */
-function measuredFlow(v: VoidRecord): { qAvg: number; qMax: number } | null {
-  if (!v.flowAvailable) return null
-  if (!isPositive(v.qAvgMlS) || !isPositive(v.qMaxMlS) || v.qAvgMlS > v.qMaxMlS) return null
-  return { qAvg: v.qAvgMlS, qMax: v.qMaxMlS }
+/**
+ * The device flow values, re-checked rather than trusted from the flags alone, by the rule
+ * derive applies (VoidRecord.flowAvailable and avgFlowAvailable): the average is usable
+ * when it is positive and no present peak contradicts it; the peak only as part of a
+ * usable pair. A peak that contradicts the average (below it, or not positive) makes the
+ * pair unusable, so neither value is drawn as measured. null when there is no usable
+ * device average.
+ */
+function measuredFlow(v: VoidRecord): { qAvg: number; qMax: number | null } | null {
+  const claimed = v.flowAvailable === true || v.avgFlowAvailable === true
+  if (!claimed || !isPositive(v.qAvgMlS)) return null
+  const qMax = typeof v.qMaxMlS === 'number' && Number.isFinite(v.qMaxMlS) ? v.qMaxMlS : null
+  if (qMax === null) return { qAvg: v.qAvgMlS, qMax: null }
+  if (qMax <= 0 || v.qAvgMlS > qMax) return null
+  // the pair needs the pair flag; without it the peak is not trusted (drawn modeled)
+  return { qAvg: v.qAvgMlS, qMax: v.flowAvailable === true ? qMax : null }
 }
 
+/**
+ * Lobes for a void: one, unless the active time exceeds the EXPECTED active time (the flow
+ * time times EXPECTED_ACTIVE_FLOW_RATIO, the device's usual onset and tail detection) by
+ * more than LOBE_SPLIT_MARGIN; three above LOBE_TRIPLE_MARGIN.
+ */
 function lobeCount(activeS: number | null, flowTimeS: number): 1 | 2 | 3 {
   if (!isPositive(activeS)) return 1
-  if (activeS > LOBE_TRIPLE_RATIO * flowTimeS) return 3
-  if (activeS > LOBE_SPLIT_RATIO * flowTimeS) return 2
+  const expectedS = EXPECTED_ACTIVE_FLOW_RATIO * flowTimeS
+  if (activeS > LOBE_TRIPLE_MARGIN * expectedS) return 3
+  if (activeS > LOBE_SPLIT_MARGIN * expectedS) return 2
   return 1
 }
 
@@ -117,11 +148,14 @@ export function planVoid(v: VoidRecord): VoidPlan {
   if (!isPositive(v.volumeMl)) return unmeasured(v)
   const volumeMl = v.volumeMl
   const device = measuredFlow(v)
-  // Without device flow, the only timing the data supports is the active time.
+  // Without a device average, the only timing the data supports is the active time.
   const avgFlowSource: MeasuredVoidPlan['avgFlowSource'] =
     device !== null ? 'measured' : isPositive(v.activeS) ? 'active-time' : 'default'
   const qAvgMlS =
     device?.qAvg ?? (avgFlowSource === 'active-time' ? volumeMl / v.activeS! : DEFAULT_QAVG_ML_S)
+  // F2: an average without a peak is still a measurement; only the peak is modeled.
+  const peakFlowSource: MeasuredVoidPlan['peakFlowSource'] =
+    device !== null && device.qMax !== null ? 'measured' : 'modeled'
   const qMaxMlS = device?.qMax ?? qAvgMlS / DEFAULT_SHAPE_FACTOR
   const flowTimeS = volumeMl / qAvgMlS
   // Values so extreme that the flow time underflows, or that no finite curve can carry
@@ -146,9 +180,10 @@ export function planVoid(v: VoidRecord): VoidPlan {
     volumeMl,
     qAvgMlS,
     qMaxMlS,
-    flowMeasured: device !== null,
+    flowMeasured: peakFlowSource === 'measured',
     avgFlowSource,
-    flowInconsistent: device === null && v.flowAvailable === true,
+    peakFlowSource,
+    flowInconsistent: device === null && (v.flowAvailable === true || v.avgFlowAvailable === true),
     flowTimeS,
     drawnFlowTimeS,
     drawnQAvgMlS,
@@ -160,13 +195,19 @@ export function planVoid(v: VoidRecord): VoidPlan {
   }
   const lobes = lobeCount(v.activeS, flowTimeS)
   if (cappedFlow || lobes === 1 || !isPositive(v.activeS)) return continuous
-  const durationS = Math.min(v.activeS, MAX_VOID_DRAWN_S)
+  // Only the active time BEYOND the expected overhead is drawn as gaps: the device's
+  // usual onset and tail time (about 9% of the active time, F4) is never a gap. The gaps
+  // are shortened when the whole void would run past MAX_VOID_DRAWN_S.
+  const excessS = v.activeS - EXPECTED_ACTIVE_FLOW_RATIO * flowTimeS
+  const roomS = MAX_VOID_DRAWN_S - flowTimeS
+  const gapsS = Math.min(excessS, roomS)
+  if (!(gapsS > 0)) return continuous
   return {
     ...continuous,
-    capped: v.activeS > MAX_VOID_DRAWN_S ? 'pauses' : 'none',
+    capped: excessS > roomS ? 'pauses' : 'none',
     lobeDurationsS: LOBE_FRACTIONS[lobes].map((f) => f * flowTimeS),
-    pauseS: (durationS - flowTimeS) / (lobes - 1),
-    durationS,
+    pauseS: gapsS / (lobes - 1),
+    durationS: flowTimeS + gapsS,
   }
 }
 
@@ -197,11 +238,36 @@ export function drawnPeakMlS(event: Pick<UrineEvent, 'curve'>): number {
  * proportional to its duration, so each lobe (and so the whole event) integrates to its
  * share of V and the measured peak is reached in every lobe. The rate is 0 in pauses.
  */
+/**
+ * The void's measured colour samples as the event carries them (O5): each sample's offset
+ * moved from the void instant to the drawn start (`shiftS`, real seconds: void instant
+ * minus drawn start), only the samples taken while the stream is drawn (0 <= offset <=
+ * the event's length), in time order, at most MAX_COLOR_SAMPLES of them spread evenly.
+ * Invalid entries are dropped. Empty when the void has none.
+ */
+function eventColorSamples(plan: MeasuredVoidPlan, shiftS: number): ColorSampleOnEvent[] {
+  const lengthS = plan.durationS
+  const inside: ColorSampleOnEvent[] = []
+  for (const s of plan.source.colorSamples ?? []) {
+    if (s === null || typeof s !== 'object') continue
+    const offsetS = s.offsetS + shiftS
+    if (typeof s.offsetS !== 'number' || !Number.isFinite(offsetS) || typeof s.hex !== 'string' || !HEX_RE.test(s.hex)) continue
+    if (offsetS < -SAMPLE_EPS_S || offsetS > lengthS + SAMPLE_EPS_S) continue
+    inside.push({ offsetS: Math.min(Math.max(offsetS, 0), lengthS), hex: s.hex.toLowerCase(), kind: 'measured' })
+  }
+  inside.sort((a, b) => a.offsetS - b.offsetS)
+  return decimateEvenly(inside, MAX_COLOR_SAMPLES)
+}
+
+/** Slack when comparing a sample instant with the event's ends (timestamps carry ms). */
+const SAMPLE_EPS_S = 1e-6
+
 export function buildUrineEvent(
   plan: MeasuredVoidPlan,
   t0: number,
   exitAreaMm2: number,
   timing: NonNullable<UrineEvent['timing']> = 'delivered',
+  colorShiftS = 0,
 ): UrineEvent {
   const t1 = t0 + plan.durationS
   // An unusually peaked or box-like void gets a finer grid, so its peak is still reached.
@@ -258,5 +324,8 @@ export function buildUrineEvent(
     flowMeasured: plan.flowMeasured && plan.capped !== 'flow-time',
     timing,
     avgFlowSource: plan.avgFlowSource,
+    peakFlowSource: plan.peakFlowSource,
+    capped: plan.capped === 'flow-time',
+    colorSamples: colorMeasured ? eventColorSamples(plan, colorShiftS) : [],
   }
 }

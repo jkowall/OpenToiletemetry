@@ -360,8 +360,34 @@ function flowDrawnFaster(ev: UrineEvent, hud: readonly HudItem[] | undefined): b
 }
 
 /**
+ * True when the compiler drew this void faster than measured (flow time over its bound).
+ * Read from UrineEvent.capped; an older script without the field implied it with
+ * flowMeasured false and avgFlowSource 'measured' (which, since the peak may be modeled,
+ * a newer script no longer means).
+ */
+export function isCappedUrine(ev: Pick<UrineEvent, 'capped' | 'flowMeasured' | 'avgFlowSource' | 'peakFlowSource'>): boolean {
+  if (typeof ev.capped === 'boolean') return ev.capped
+  return !ev.flowMeasured && ev.avgFlowSource === 'measured' && ev.peakFlowSource === undefined
+}
+
+/**
+ * True when the average flow the curve is drawn with is the device's own value, drawn as
+ * measured: a measured average (with or without a measured peak) on a void that was not
+ * capped. An older script without avgFlowSource falls back to flowMeasured.
+ */
+function avgFlowDrawnMeasured(ev: UrineEvent): boolean {
+  const source = ev.avgFlowSource ?? (ev.flowMeasured ? 'measured' : undefined)
+  return source === 'measured' && !isCappedUrine(ev)
+}
+
+/** The peak the replay drew: the device's value, unless the script says it was modeled. */
+function peakDrawnMeasured(ev: UrineEvent): boolean {
+  return ev.flowMeasured && ev.peakFlowSource !== 'modeled'
+}
+
+/**
  * Facts for the average flow, from UrineEvent.avgFlowSource when present. A measured
- * badge needs both a device value (flowMeasured) and a usable number; otherwise the
+ * badge needs a device value drawn as measured (not capped) and a usable number; otherwise the
  * list says "Average flow: not measured" with no badge (unavailable), as the dataset
  * does, and lists the rate the drawing used under its own label, never under the
  * urine.flow.avg id: volume / active time is not the average flow (volume / flow time).
@@ -370,10 +396,10 @@ function avgFlowFacts(ev: UrineEvent, avg: number, measuredAvg: number | null = 
   const value = `${fmtNum(avg, 1)} mL/s`
   const usable = finite(avg) && avg > 0
   const source = ev.avgFlowSource ?? (ev.flowMeasured ? 'measured' : undefined)
-  if (ev.flowMeasured && source === 'measured' && usable) return [{ label: 'Average flow', value, kind: 'measured', id: M.urineFlowAvg }]
+  if (avgFlowDrawnMeasured(ev) && usable) return [{ label: 'Average flow', value, kind: 'measured', id: M.urineFlowAvg }]
   // The device measured the average flow, but the replay capped the flow time and drew the
   // stream faster (NUM-02): the measured value stays measured, the drawn one is modeled.
-  if (!ev.flowMeasured && source === 'measured') {
+  if (source === 'measured' && isCappedUrine(ev)) {
     const out: ReplayFact[] = []
     if (measuredAvg !== null && measuredAvg > 0) out.push({ label: 'Average flow', value: `${fmtNum(measuredAvg, 1)} mL/s`, kind: 'measured', id: M.urineFlowAvg })
     if (usable) {
@@ -393,7 +419,7 @@ function avgFlowFacts(ev: UrineEvent, avg: number, measuredAvg: number | null = 
   else if (source === 'active-time') drawn = { label: DRAWN_FLOW_ACTIVE_TIME_LABEL, value, kind: 'derived' }
   else if (source === 'default') drawn = { label: DRAWN_FLOW_DEFAULT_LABEL, value: `${value}${noBandSuffix('an assumed default, not a measurement')}`, kind: 'modeled' }
   else drawn = { label: DRAWN_FLOW_UNKNOWN_SOURCE_LABEL, value: `${value}${noBandSuffix('an assumed default, not a measurement')}`, kind: 'modeled' }
-  if (!usable) return [ev.flowMeasured ? { label: 'Average flow', value: 'not available', kind: 'derived', unavailable: true } : notMeasured]
+  if (!usable) return [ev.flowMeasured || source === 'measured' ? { label: 'Average flow', value: 'not available', kind: 'derived', unavailable: true } : notMeasured]
   // the device reported flow but the drawing used another source: name that source only
   return ev.flowMeasured ? [drawn] : [drawn, notMeasured]
 }
@@ -411,7 +437,9 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   const flowS = flowingSeconds(ev)
   const peak = ev.curve.reduce((m, p) => (p.q > m ? p.q : m), 0)
   const avg = flowS > 0 ? ev.volumeMl / flowS : 0
-  const capped = !ev.flowMeasured && ev.avgFlowSource === 'measured'
+  const capped = ev.avgFlowSource === 'measured' && isCappedUrine(ev)
+  const avgMeasured = avgFlowDrawnMeasured(ev)
+  const peakMeasured = peakDrawnMeasured(ev)
   const drawnFaster = !ev.flowMeasured && ev.avgFlowSource === 'active-time' && flowDrawnFaster(ev, hud)
   const measuredAvg = capped ? measuredAvgFlow(ev, session, hud) : null
   const area = finite(ev.exitAreaMm2) ? ev.exitAreaMm2 : Number.NaN
@@ -422,9 +450,14 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
     bandValue((area * URETHRA_ALPHA.lo) / URETHRA_ALPHA.mid, (area * URETHRA_ALPHA.hi) / URETHRA_ALPHA.mid),
     1,
   )
-  const peakReason = ev.flowMeasured
+  const peakReason = peakMeasured
     ? 'one reconstructed curve; only its shape is assumed, its peak follows the measured peak flow'
     : `one reconstructed curve with the default shape (peak = average / ${DEFAULT_SHAPE_FACTOR})`
+  // F2: the device sent an average without a peak; the peak is the default shape's
+  const peakFacts: ReplayFact[] =
+    avgMeasured && ev.peakFlowSource === 'modeled'
+      ? [{ label: 'Peak flow', value: `${NOT_MEASURED_TEXT} (default shape)`, kind: 'derived', unavailable: true }]
+      : []
   const cappedDrawn: ReplayFact = {
     label: 'Flow time drawn (capped for the replay)',
     value: `${fmtNum(flowS, 1)} s${noBandSuffix('a drawing choice to keep the replay short, not an estimate')}`,
@@ -433,7 +466,7 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   // Flow time is volume / average flow, so it exists only when the device reported the
   // average flow. Without it the dataset's flow time is null: the list says so (no badge)
   // and names the time the stream is drawn for as a drawing choice.
-  const flowTimeFacts: ReplayFact[] = ev.flowMeasured
+  const flowTimeFacts: ReplayFact[] = avgMeasured
     ? [{ label: 'Flow time (volume / average flow)', value: `${fmtNum(flowS, 1)} s`, kind: 'derived' }]
     : capped
       ? measuredAvg !== null && measuredAvg > 0
@@ -461,6 +494,7 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   const facts: ReplayFact[] = [
     { label: 'Volume', value: `${fmtNum(ev.volumeMl, 0)} mL`, kind: 'measured', id: M.urineVolume },
     ...avgFlowFacts(ev, avg, measuredAvg, drawnFaster),
+    ...peakFacts,
     ...flowTimeFacts,
     { label: 'Peak of the drawn curve', value: `${fmtNum(peak, 1)} mL/s${noBandSuffix(peakReason)}`, kind: 'modeled' },
     {
@@ -471,15 +505,21 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
     { label: 'Exit area', value: areaText, kind: 'modeled' },
     ...timingFact,
   ]
-  const paused = ev.t1 - ev.t0 > flowS + 0.05
+  const gapped = ev.t1 - ev.t0 > flowS + 0.05
   return {
     title: `Urination ${ev.voidIndex + 1}`,
     facts,
-    note: paused
-      ? 'Drawn with pauses: the measured active time is longer than the flow time. The curve shape is a reconstruction.'
-      : 'The curve shape is a reconstruction that honours the measured volume.',
+    note: gapped ? DRAWN_WITH_GAP_NOTE : 'The curve shape is a reconstruction that honours the measured volume.',
   }
 }
+
+/**
+ * Note on a void drawn with zero-rate gaps between lobes (H4). The device's usual onset
+ * and tail time is never drawn as a gap; only active time beyond it is, and the gap is a
+ * modeled reading of the active time, not a measured interruption.
+ */
+export const DRAWN_WITH_GAP_NOTE =
+  "Drawn with a gap: active time exceeds flow time by more than the device's usual onset and tail time. The gap and the curve shape are a reconstruction."
 
 /** Appended to a stool length label when the pieces are separate lumps (Bristol 1). */
 export const PELLETS_LENGTH_SUFFIX = ', all pieces combined'

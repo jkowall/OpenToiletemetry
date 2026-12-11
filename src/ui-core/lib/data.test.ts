@@ -210,6 +210,30 @@ describe('hostile and malformed entries (ui-01, APP-1)', () => {
     expect(one(42)).toBeNull()
   })
 
+  it('keeps only strict hex colour samples with a finite offset, at most 64 (ui-01, O5)', () => {
+    const samples = (colorSamples: unknown) =>
+      validateDataset({ schemaVersion: 1, registry: [], days: [], sessions: [{ id: 'SE-x', voids: [{ key: 'SE-x#v0', index: 0, colorSamples }] }] })
+        .sessions[0]!.voids[0]!.colorSamples
+    expect(
+      samples([
+        { offsetS: 1, hex: '#ABCDEF' },
+        { offsetS: 2, hex: 'red;background-image:url(http://203.0.113.9:9/beacon)' },
+        { offsetS: Number.NaN, hex: '#abcdef' },
+        { offsetS: '3', hex: '#abcdef' },
+        null,
+        { offsetS: 4, hex: '#AbC' },
+      ]),
+    ).toEqual([
+      { offsetS: 1, hex: '#abcdef' },
+      { offsetS: 4, hex: '#aabbcc' },
+    ])
+    expect(samples('#abcdef')).toEqual([])
+    expect(samples(Array.from({ length: 500 }, (_, i) => ({ offsetS: i, hex: '#abcdef' })))).toHaveLength(64)
+    // a file written before the field existed keeps none
+    const old = validateDataset({ schemaVersion: 1, registry: [], days: [], sessions: [{ id: 'SE-x', voids: [{ key: 'SE-x#v0', index: 0 }] }] })
+    expect(old.sessions[0]!.voids[0]!.colorSamples).toBeUndefined()
+  })
+
   it('normalises epochs, baselines and metric maps so no view dereferences garbage (APP-1)', () => {
     const v = validateDataset({
       schemaVersion: 1,

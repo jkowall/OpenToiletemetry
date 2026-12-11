@@ -43,6 +43,9 @@ import type { VoidPlan } from './urine.ts'
 
 export const NOT_MEASURED = 'not measured'
 
+/** Label of the modeled stool length when the session reported more than one evacuation (C1). */
+export const STOOL_LENGTH_ALL_EVACUATIONS_LABEL = 'Stool length, all evacuations combined (modeled)'
+
 /** Local ids for readouts that have no registry metric. */
 /** The registry's reason for a loose-stool value that is not modeled (src/derive/metrics/session.ts). */
 export const LOOSE_STOOL_REASON = 'not modeled for loose stool (Bristol 6 to 7)'
@@ -379,20 +382,33 @@ function addVoidItems(
   // What the drawn curve does, as opposed to what the device reported.
   const drawnPeak = drawnPeakMlS(v.event)
   const peakHonoured = peakMatches(drawnPeak, plan.qMaxMlS)
+  // F2: the average is a measurement whenever the device sent it, also without a peak;
+  // what needs the peak (shape factor, peak exit speed, the drawn-peak check) needs a
+  // measured peak.
+  const avgMeasured = plan.avgFlowSource === 'measured'
+  const peakMeasured = plan.flowMeasured && plan.peakFlowSource === 'measured'
 
   show(M.urineVolume, formatNumber(numberOf(metrics[M.urineVolume]) ?? plan.volumeMl))
-  if (plan.flowMeasured) {
+  if (avgMeasured) {
     show(M.urineFlowAvg, formatNumber(numberOf(metrics[M.urineFlowAvg]) ?? plan.qAvgMlS))
-    show(M.urineFlowMax, formatNumber(numberOf(metrics[M.urineFlowMax]) ?? plan.qMaxMlS))
   } else {
     missing(M.urineFlowAvg)
+  }
+  if (peakMeasured) {
+    show(M.urineFlowMax, formatNumber(numberOf(metrics[M.urineFlowMax]) ?? plan.qMaxMlS))
+  } else if (avgMeasured) {
+    metric(M.urineFlowMax, `${NOT_MEASURED} (default shape)`, { window, labelSuffix, textOnly: true })
+  } else {
     missing(M.urineFlowMax)
   }
   const activeS = numberOf(metrics[M.urineActiveTime]) ?? plan.source.activeS
   if (finite(activeS) && activeS > 0) show(M.urineActiveTime, formatNumber(activeS))
 
-  if (plan.flowMeasured) {
+  if (avgMeasured) {
+    // V / Qavg: derived from the measured volume and average
     show(M.urineFlowTime, formatNumber(numberOf(metrics[M.urineFlowTime]) ?? plan.flowTimeS))
+  }
+  if (peakMeasured) {
     show(
       M.urineShapeFactor,
       formatNumber(numberOf(metrics[M.urineShapeFactor]) ?? plan.qAvgMlS / plan.qMaxMlS),
@@ -413,11 +429,13 @@ function addVoidItems(
   local(
     HUD_LOCAL.flowCurve,
     `Flow curve${labelSuffix}`,
-    plan.flowMeasured
+    peakMeasured
       ? 'reconstructed'
-      : plan.flowInconsistent
-        ? 'default shape (delivered flow values are inconsistent)'
-        : 'default shape',
+      : avgMeasured
+        ? 'reconstructed from the measured average (default shape; peak not reported)'
+        : plan.flowInconsistent
+          ? 'default shape (delivered flow values are inconsistent)'
+          : 'default shape',
     window,
   )
   if (plan.capped === 'flow-time') {
@@ -435,7 +453,7 @@ function addVoidItems(
       window,
     )
   }
-  if (plan.flowMeasured && plan.capped !== 'flow-time' && !peakHonoured) {
+  if (peakMeasured && plan.capped !== 'flow-time' && !peakHonoured) {
     // The measured average and peak lie outside the curve family: say what is drawn.
     local(
       HUD_LOCAL.urinePeakDrawn,
@@ -590,11 +608,21 @@ function addStoolItems(
       lo: STOOL_MASS_G[model.volumeClass].lo / model.bulkDensity / crossSectionCm2,
       hi: STOOL_MASS_G[model.volumeClass].hi / model.bulkDensity / crossSectionCm2,
     }
-    // Bristol 1 is separate lumps: the band is their combined length, not one body (visual D8).
+    // The band is the session's total. Bristol 1 is separate lumps, so the band is their
+    // combined length, not one body (visual D8); otherwise, with several evacuations it is
+    // all of them together, never the length of one drawn piece (C1). Same wording as the
+    // session view (web/views/session/records.ts stoolLengthLabel).
+    const evacuations = numberOf(metrics[M.stoolEvacuations]) ?? record.evacuations
+    const label =
+      model.preset === 'pellets'
+        ? 'Stool length, all pieces combined (modeled)'
+        : finite(evacuations) && evacuations > 1
+          ? STOOL_LENGTH_ALL_EVACUATIONS_LABEL
+          : undefined
     metric(M.stoolLength, formatBand(length.lo, length.hi), {
       kind: 'modeled',
       window: during,
-      ...(model.preset === 'pellets' ? { label: 'Stool length, all pieces combined (modeled)' } : {}),
+      ...(label !== undefined ? { label } : {}),
     })
   }
 

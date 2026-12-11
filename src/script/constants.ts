@@ -76,11 +76,23 @@ export const MAX_VOID_DRAWN_S = 120
 /** Contract default for the average flow when neither flow nor active time is known, mL/s. */
 export const DEFAULT_QAVG_ML_S = 12
 
-/** activeS / flowTime above which the void is drawn as two lobes with a pause. */
-export const LOBE_SPLIT_RATIO = 1.1
+/**
+ * Expected active time per second of flow time. The device's active time includes its
+ * onset and tail detection: on the one real account probed (F4), flow time / active time
+ * has a median of about 0.91 (IQR 0.87 to 0.94), so a void with no interruption at all
+ * still shows active time of about T / 0.91. That overhead is not a gap in the flow and is
+ * never drawn as one. Provisional until the probe reports the spread of the ratio (O6).
+ */
+export const EXPECTED_ACTIVE_FLOW_RATIO = 1 / 0.91
 
-/** activeS / flowTime above which the void is drawn as three lobes with two pauses. */
-export const LOBE_TRIPLE_RATIO = 1.6
+/**
+ * activeS / (EXPECTED_ACTIVE_FLOW_RATIO x flowTime) above which the void is drawn as two
+ * lobes with a gap: about 1.26 T, above the top of the real ratio's IQR. Provisional (O6).
+ */
+export const LOBE_SPLIT_MARGIN = 1.15
+
+/** The same ratio above which the void is drawn as three lobes with two gaps. */
+export const LOBE_TRIPLE_MARGIN = 1.6
 
 /** Share of the flow time (and so of the volume) given to each lobe. Each row sums to 1. */
 export const LOBE_FRACTIONS: Readonly<Record<2 | 3, readonly number[]>> = {
