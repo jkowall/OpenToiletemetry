@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
 import { createKinematicSolver } from '../../src/sim/index.ts'
 import { compileForDataset } from '#source/ui-core/replay/compile.ts'
@@ -11,6 +10,7 @@ import { expect, it } from 'vitest'
 import { BodyArc, pieceDimensions } from './spine.ts'
 import { createFormedWriter } from './stool-shape.ts'
 import { Surface, surfaceMaterial } from './surface.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
 const sides = 32, caps = 8, rows = 72
 const highDetail = { sides, caps }
@@ -237,7 +237,7 @@ const sessionCases = [
   ['e70bd75a', [5.1,6,7.6,9.53,9.6,10.25,23.49,29.36,30.5]],
   ['ebe92487', [5,6,6.7,9.4,15.5,32]], ['332b4a29',[22,24.5,28,30.4,42.7]],
 ] as const
-const dataset = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')) as DerivedDataset
+const dataset = STAGE_EXAMPLES
 
 // Measuring material-point chord lengths on the final mesh makes this
 // independent of its orientation and catches any deformation by the basin.

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { Mesh, PerspectiveCamera, Vector2, Vector3 } from 'three'
 import { expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
@@ -9,8 +8,9 @@ import { createMatter } from './matter.ts'
 import { createCeramics } from './porcelain.ts'
 import { bowlProfile } from './profile.ts'
 import { visualPieces } from './visual-pieces.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const data = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')) as DerivedDataset
+const data = STAGE_EXAMPLES
 const cases = ['e70bd75a','62ef3061','2cad6bce','b21086de','060543bf','4c73cfdb','08ebde3a','46c980d7']
 const sides = 32, caps = 8
 it.each(cases)('sweeps every %s release in Hero, Section and Top at 30 ms intervals', prefix => {

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { Vector3, type Mesh } from 'three'
 import { expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
@@ -11,10 +10,9 @@ import { createBodyPlacement, pieceDimensions } from './spine.ts'
 import { visualPieces } from './visual-pieces.ts'
 import { trapPassage } from './passage.ts'
 import { createFlushMotion } from './flush-motion.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const demo = JSON.parse(
-  readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')
-) as DerivedDataset
+const demo = STAGE_EXAMPLES
 function setup(id: string) {
   const visit = demo.sessions.find((s) => s.id.startsWith('SE-' + id))!
   const compiled = compileForDataset(visit, demo)

@@ -1,6 +1,9 @@
-import type { DerivedSession } from '../src/contracts/derived.ts'
+import type { DerivedDataset, DerivedSession } from '../src/contracts/derived.ts'
 import { M } from '../src/contracts/metric-ids.ts'
-import { demoDerivedJson, expect, openReplay, pickSessions, test } from './support.ts'
+import { compileForDataset } from '#source/ui-core/replay/compile.ts'
+import { activeCaptions, narrativeScript } from '../web/lib/narrative.ts'
+import { STAGE_EXAMPLES } from '../web/stage/stage-examples.ts'
+import { demoDerivedJson, expect, openReplay, pickSessions, serveStageExamples, test } from './support.ts'
 
 for (const playground of [false, true]) {
   test(`390px ${playground ? 'playground' : 'session'} keeps transport before collapsed readouts and captions off the canvas`, async ({ page }) => {
@@ -66,9 +69,10 @@ test('stage chrome hides on idle playback and returns for pointer and keyboard i
 })
 
 test('pellet replay captions and visible HUD rows agree during all three measured phases', async ({ page }) => {
-  const sessions = demoDerivedJson().sessions as unknown as DerivedSession[]
-  const example = sessions.find(s => s.stool?.bristol === 1 && s.stool.activeEvacuationS === 377)
-  if (!example) throw new Error('The demo fixture needs the 377-second pellet evacuation.')
+  // A frozen stage example (web/stage/stage-examples.ts), so a regenerated demo keeps it.
+  const example = STAGE_EXAMPLES.sessions.find(s => s.stool?.bristol === 1 && s.stool.activeEvacuationS === 377)
+  if (!example) throw new Error('The stage examples need the 377-second pellet evacuation.')
+  await serveStageExamples(page)
   const deck = await openReplay(page, example.id)
   const scrub = deck.getByLabel('Replay time')
   for (const [label, metric] of [
@@ -90,14 +94,28 @@ test('pellet replay captions and visible HUD rows agree during all three measure
 })
 
 test('one disclosure per event seeks, describes the canvas, and marks the current row', async ({ page }) => {
-  const deck = await openReplay(page, pickSessions().combined)
+  // A pee-only demo void with its own measured duration caption and a separate replay
+  // interval after it. (The previous fixture, a combined visit with a measured volume and a
+  // gap before the stool, has no counterpart on the real account: F1.)
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  let duration = ''
+  const session = data.sessions.find(s => {
+    if (s.hasStool || s.voids.length !== 1 || !s.voids[0]!.flowAvailable) return false
+    const compiled = compileForDataset(s, data)
+    if (!compiled.ok) return false
+    const captions = narrativeScript(compiled.script, s).events.flatMap(e => e.kind === 'caption' ? [e.text] : [])
+    const urination = captions.filter(t => /^Urination \d/.test(t))
+    if (urination.length !== 1 || captions.filter(t => t.startsWith('Wrap-up not measured; replay interval ')).length !== 1) return false
+    duration = urination[0]!.match(/^Urination (.+?) \(/)![1]!
+    return true
+  })!
+  const deck = await openReplay(page, session.id)
   const events = deck.getByRole('region', { name:'What you are seeing' })
   await expect(events.getByRole('heading', { name:'What you are seeing',level:2 })).toBeVisible()
-  // This fixture has one void with its own measured duration caption and a separate preceding gap.
   const row = events.locator('li').filter({ has: page.locator('summary', { hasText: /Urination\b/ }) })
   await expect(row).toHaveCount(1)
-  await expect(row).toContainText('29.6 s')
-  await expect(events.locator('li').filter({ has: page.locator('summary', { hasText: 'Interval before next event' }) })).toHaveCount(1)
+  await expect(row).toContainText(duration)
+  await expect(events.locator('li').filter({ has: page.locator('summary', { hasText: 'Wrap-up not measured' }) })).toHaveCount(1)
   const jump = row.getByRole('button')
   await expect(jump).toHaveCount(1)
   await expect(jump).toHaveAttribute('aria-expanded','false')
@@ -282,13 +300,31 @@ test('the stage ring stays legible in both themes and forced colors preserves tr
 })
 
 test('each active caption has its own visible provenance and each physical row describes the event', async ({ page }) => {
-  const sessions = demoDerivedJson().sessions as unknown as DerivedSession[]
-  const session = sessions.find(s => s.voids.some(v => Math.round((v.activeS ?? 0) * 10) === 369))!
+  // With every row at startTime (F1 to F12) a device visit no longer stacks two captions,
+  // so take the first demo moment that does: a manual or photo record, whose source note
+  // runs beside a measured caption. The source note is the provenance itself and carries
+  // no evidence badge; every other chip carries its own.
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  let at = 0
+  const session = data.sessions.find(s => {
+    const compiled = compileForDataset(s, data)
+    if (!compiled.ok) return false
+    const chart = narrativeScript(compiled.script, s)
+    for (let t = 0; t < chart.durationS; t += .25) {
+      const active = activeCaptions(chart, t)
+      if (active.length > 1 && active.some(c => c.kind)) { at = t; return true }
+    }
+    return false
+  })!
   const deck = await openReplay(page, session.id)
-  await deck.getByLabel('Replay time').fill('4.5')
+  await deck.getByLabel('Replay time').fill(at.toFixed(2))
   const chips = deck.locator('.captions .caption')
-  expect(await chips.count()).toBeGreaterThan(1)
-  for (const chip of await chips.all()) await expect(chip.locator('.badge')).toBeVisible()
+  await expect.poll(() => chips.count()).toBeGreaterThan(1)
+  for (const chip of await chips.all()) {
+    const text = await chip.innerText()
+    if (/^(Manual entry|Logged from a photo)/.test(text)) await expect(chip.locator('.badge')).toHaveCount(0)
+    else await expect(chip.locator('.badge')).toBeVisible()
+  }
   await expect(deck.locator('.events summary small').first()).toContainText('modeled timing')
   await page.goto('/#/playground')
   await expect(page.getByRole('complementary', { name: 'Made-up input controls' })).toHaveCSS('position', 'sticky')
@@ -375,6 +411,7 @@ test('changing in-stage cutaway and quality keeps the running scene in view', as
 for (const [width, height] of [[360,800], [390,844], [1280,800], [3840,2160]] as const) {
   test(`modeled origin shares the camera row at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height })
+    await serveStageExamples(page)
     const replay = await openReplay(page, 'SE-08ebde3a-d63d-a23e-eb1d-cb4bdadf8e2d')
     await replay.getByLabel('Replay time').fill('8.2')
     const badge = replay.getByText('Modeled origin', { exact: true })

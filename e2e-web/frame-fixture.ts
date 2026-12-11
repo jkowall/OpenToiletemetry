@@ -14,6 +14,7 @@ import { presetCutaway } from '../web/replay/cutaway.ts'
 import { maxFlightTime, urinePath } from '../web/stage/jet.ts'
 import { seatPort } from '../web/stage/origin.ts'
 import { createMatter } from '../web/stage/matter.ts'
+import { STAGE_EXAMPLES } from '../web/stage/stage-examples.ts'
 import { createCeramics } from '../web/stage/porcelain.ts'
 import { bowlProfile } from '../web/stage/profile.ts'
 import { createLabels } from '../web/stage/labels.ts'
@@ -22,7 +23,8 @@ export type StageSubject = 'urine' | 'bristol2-extrusion' | 'bristol4' | 'bristo
 
 const sinkingBristol2 = 'SE-08ebde3a-d63d-a23e-eb1d-cb4bdadf8e2d'
 
-function extrusionFrame(dataset: DerivedDataset, fraction = .35) {
+/** Stage subjects are frozen stool examples, so a regenerated demo does not move them. */
+function extrusionFrame(fraction = .35, dataset: DerivedDataset = STAGE_EXAMPLES) {
   const session = dataset.sessions.find(s => s.id === sinkingBristol2)!
   const compiled = compileForDataset(session, dataset)
   if (!compiled.ok) throw new Error(compiled.error)
@@ -32,7 +34,7 @@ function extrusionFrame(dataset: DerivedDataset, fraction = .35) {
 }
 
 /** The two rows request each cut limit. Columns use the five presets in UI order. */
-export function inspectStageMatrix(dataset: DerivedDataset, subject: StageSubject) {
+export function inspectStageMatrix(subject: StageSubject, dataset: DerivedDataset = STAGE_EXAMPLES) {
   const frames = {
     urine: { script: FIXTURE_SCRIPTS[0]!, time: 10 },
     bristol4: { script: FIXTURE_SCRIPTS[1]!, time: 35.5 },
@@ -53,7 +55,7 @@ export function inspectStageMatrix(dataset: DerivedDataset, subject: StageSubjec
     return { script, time: event.t1 + .8 }
   }
   const { script, time } = subject === 'urine' || subject === 'bristol4' || subject === 'bristol7'
-    ? frames[subject] : subject === 'bristol2-extrusion' ? extrusionFrame(dataset) : demoFrame(subject)
+    ? frames[subject] : subject === 'bristol2-extrusion' ? extrusionFrame(.35, dataset) : demoFrame(subject)
   const solver = createKinematicSolver()
   solver.reset(script)
   for (let i = 0; i < tickForTime(time, script.durationS); i++) solver.step()
@@ -103,8 +105,8 @@ export function inspectStageMatrix(dataset: DerivedDataset, subject: StageSubjec
 /** Identify opaque extrusion pixels by differencing the same Hero frame
  * against an empty bowl. Erode that mask to remove porcelain at AA edges.
  * Neither hue nor brightness participates in the pixel selection. */
-export function inspectEarthPigment(dataset: DerivedDataset) {
-  const { script, time } = extrusionFrame(dataset,.47)
+export function inspectEarthPigment() {
+  const { script, time } = extrusionFrame(.47)
   const solver = createKinematicSolver()
   solver.reset(script)
   for (let tick = 0; tick < tickForTime(time, script.durationS); tick++) solver.step()

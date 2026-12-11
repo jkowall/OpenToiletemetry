@@ -19,7 +19,10 @@ import {
 } from '../contracts/emission.ts'
 import type { FlushScript, StoolEvent, UrineEvent } from '../contracts/script.ts'
 import type { SimSnapshot, Skin, Solver } from '../contracts/sim.ts'
+import { DEFAULT_SETTINGS } from '../contracts/settings.ts'
+import { derive } from '../derive/index.ts'
 import { compile } from '../script/compile.ts'
+import { generateSessions } from '../synth/generate.ts'
 import { FLUSH_S, MAX_STOOL_PIECE_CM, OUTRO_S } from '../script/constants.ts'
 import { HUD_LOCAL } from '../script/hud.ts'
 import { longStoolPieces } from '../script/stool.ts'
@@ -38,6 +41,17 @@ const ctx = makeContext()
 const DEMO = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')) as DerivedDataset
 const DEMO_CTX = { settings: DEMO.settings, registry: DEMO.registry, demo: DEMO.demo }
 
+/**
+ * Visits with two voids. The real account has at most one urine.volume row a visit, so the
+ * demo has none; the generator's doubleVoidRate option still makes them, so the solver keeps
+ * covering a multi-void script.
+ */
+const MULTI_VOID: DerivedSession[] = derive(
+  generateSessions({ seed: 20261209, days: 30, endDate: '2026-11-30', timezone: 'America/New_York', doubleVoidRate: 0.15 }),
+  { ...DEFAULT_SETTINGS, timezone: 'America/New_York' },
+  { generatedAt: '2026-11-30T23:59:59Z', demo: true },
+).sessions.filter((s) => s.voids.length > 1)
+
 /** What a session contains, e.g. 'void', 'void+b4', 'b7', 'empty'. */
 function sessionType(session: DerivedSession): string {
   const parts: string[] = []
@@ -46,10 +60,13 @@ function sessionType(session: DerivedSession): string {
   return parts.join('+') || 'empty'
 }
 
-/** `count` demo sessions, taken round-robin over the session types so every type is covered. */
+/**
+ * `count` demo sessions (plus the multi-void visits), taken round-robin over the session
+ * types so every type is covered.
+ */
 function demoSample(count: number): DerivedSession[] {
   const groups = new Map<string, DerivedSession[]>()
-  for (const session of DEMO.sessions) {
+  for (const session of [...DEMO.sessions, ...MULTI_VOID]) {
     const key = sessionType(session)
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key)!.push(session)
@@ -652,7 +669,10 @@ describe('emitted volume is exact (ssd-08, ssd-09)', () => {
   it('compiled demo voids: emitted volume equals the measured volume', () => {
     const solver = createKinematicSolver()
     let checked = 0
-    for (const session of demoSample(60)) {
+    // visits with a measured volume (a urination beside stool has none, F1, and draws no stream)
+    const measured = [...DEMO.sessions, ...MULTI_VOID].filter((s) => s.voids.some((v) => v.volumeMl !== null))
+    const sample = [...MULTI_VOID.slice(0, 5), ...measured.filter((_, k) => k % 25 === 0)]
+    for (const session of sample) {
       const script = compile(session, DEMO_CTX)
       solver.reset(script)
       const n = totalTicks(script.durationS)

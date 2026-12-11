@@ -91,13 +91,15 @@ describe('fixtures', () => {
     expect(Math.max(...urine!.curve.map((p) => p.q))).toBeCloseTo(22.4, 6)
   })
 
-  it('2: seated combined session, void without flow then two Bristol 4 evacuations and 3 wads', () => {
+  it('2: seated combined session, a captioned urination without volume, then two Bristol 4 evacuations and 3 wads', () => {
     const script = FIXTURE_SCRIPTS[1]!
     expect(script.posture).toBe('seated')
-    const [urine] = ofKind(script, 'urine')
-    expect(urine!.flowMeasured).toBe(false)
-    expect(urine!.volumeMl).toBe(260)
-    // No flow series: the active time is the only timing the data supports.
+    // F1: the device reports no volume or flow for a urination in a visit with stool, so no
+    // stream is drawn; the caption lasts the measured active time (O1). This fixture used
+    // to carry a 260 mL volume, a shape the real account never produces.
+    expect(ofKind(script, 'urine')).toHaveLength(0)
+    const urine = ofKind(script, 'caption').find((c) => c.text.startsWith('Urination detected'))
+    expect(urine!.text).toBe('Urination detected, volume not measured')
     expect(urine!.t1 - urine!.t0).toBeCloseTo(21.5, 9)
 
     const stools = ofKind(script, 'stool')
@@ -784,11 +786,13 @@ describe('HUD', () => {
 
   it('windows each item to the event it describes', () => {
     const script = FIXTURE_SCRIPTS[1]!
-    const [urine] = ofKind(script, 'urine')
+    // the urination has no volume (F1): its items window to its caption
+    const urine = ofKind(script, 'caption').find((c) => c.text.startsWith('Urination detected'))
     const stools = ofKind(script, 'stool')
     const [flush] = ofKind(script, 'flush')
     const byId = new Map(script.hud.map((h) => [h.id, h]))
-    expect(byId.get(M.urineVolume)).toMatchObject({ t0: urine!.t0, t1: urine!.t1 })
+    expect(byId.get(M.urineVolume)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: 'not measured' })
+    expect(byId.get(M.urineActiveTime)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: '21.5', kind: 'measured' })
     expect(byId.get(M.stoolBristol)).toMatchObject({ t0: stools[0]!.t0, t1: stools[1]!.t1 })
     expect(byId.get(M.stoolTpWads)).toMatchObject({ t0: stools[1]!.t1, t1: flush!.t })
     expect(byId.get(M.sessionDuration)!.t0).toBeUndefined()

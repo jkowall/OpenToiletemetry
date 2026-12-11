@@ -55,7 +55,8 @@ function session(id: string, day: string, hour: number, stool: boolean): Derived
     stool: stool
       ? {
           bristol: 4,
-          bristolSource: 'user',
+          // the score card's type, as on the real account (which sends no user-input.bss, F10)
+          bristolSource: 'score',
           buoyancy: 'sinking',
           diameter: 'medium',
           volume: 'medium',

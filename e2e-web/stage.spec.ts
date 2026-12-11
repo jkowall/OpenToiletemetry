@@ -7,7 +7,8 @@ import { createCeramics } from '../web/stage/porcelain.ts'
 import { trapPassage } from '../web/stage/passage.ts'
 import { narrativeScript } from '../web/lib/narrative.ts'
 import { bowlProfile } from '../web/stage/profile.ts'
-import { demoDerivedJson, expect, expectDrawn, openReplay, pickSessions, snapshot, test } from './support.ts'
+import { STAGE_EXAMPLES } from '../web/stage/stage-examples.ts'
+import { demoDerivedJson, expect, expectDrawn, openReplay, pickSessions, serveStageExamples, snapshot, test } from './support.ts'
 
 const ids = pickSessions()
 
@@ -39,7 +40,8 @@ async function projectedCeramics(page: Page, id: string, parts?: string[]) {
   expect(matrices.projectionMatrix).toHaveLength(16)
   expect(matrices.viewMatrix).toHaveLength(16)
   const projection = new Matrix4().fromArray(matrices.projectionMatrix!).multiply(new Matrix4().fromArray(matrices.viewMatrix!))
-  const dataset = demoDerivedJson() as unknown as DerivedDataset
+  const demo = demoDerivedJson() as unknown as DerivedDataset
+  const dataset = demo.sessions.some(s => s.id === id) ? demo : STAGE_EXAMPLES
   const compiled = compileForDataset(dataset.sessions.find(s => s.id === id)!, dataset)
   if (!compiled.ok) throw new Error(compiled.error)
   const solver = createKinematicSolver(), china = createCeramics()
@@ -66,6 +68,7 @@ test('a 300 px orbit fits the fixture and wheel input dollies into that view', a
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await observeProjection(page)
+  await serveStageExamples(page)
   const replay = await openReplay(page, id)
   const preset = replay.getByLabel('Camera preset'), canvas = replay.locator('canvas')
   for (const dx of [300, -300]) {
@@ -106,10 +109,11 @@ test('Bristol 5 preserves clear water around the sump in Section and Top', async
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await observeProjection(page)
   const id = 'SE-332b4a29-6a18-12e4-5585-76d0885bd346'
-  const dataset = demoDerivedJson() as unknown as DerivedDataset
+  const dataset: DerivedDataset = STAGE_EXAMPLES
   const session = dataset.sessions.find(s => s.id === id)!
   const compiled = compileForDataset(session, dataset)
   if (!compiled.ok) throw new Error(compiled.error)
+  await serveStageExamples(page)
   const replay = await openReplay(page, id)
   const scrub = replay.getByRole('slider', { name: 'Replay time' })
   const camera = replay.getByLabel('Camera preset')

@@ -70,7 +70,9 @@ describe('trendableGroups', () => {
 
 describe('trendSeries', () => {
   it('returns one point per day with a band only when the baseline exists', () => {
-    const pts = trendSeries(ds, M.dayUrineVolume)
+    // the median void volume: the day total is absent on most sample days, because the device
+    // reports no volume for a urination in a visit with stool (F1)
+    const pts = trendSeries(ds, M.dayMedianVoid)
     expect(pts).toHaveLength(ds.days.length)
     const early = pts[0]
     expect(early?.lo).toBeNull()

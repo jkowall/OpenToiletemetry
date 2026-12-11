@@ -94,3 +94,20 @@ test('observed gaps with stale totals stay withheld while the recorded zero on a
   await expect(counts.getByRole('row').filter({hasText: gap.day})).toContainText(gap.metrics[M.dayVoidCount]!.reason!)
   await expect(page.locator('main')).not.toContainText('99,001')
 })
+
+test('the demo colour ribbon has entries and counts voids with recorded colour', async ({page}) => {
+  // Colour is a within-void series on the real account (F3); every void with a valid series
+  // has a colour, including those in visits with stool, where there is no volume.
+  const ds = fixture()
+  const days = new Set(ds.days.slice(-30).map(d => d.day))
+  const coloured = ds.sessions.filter(s => days.has(s.localDay)).flatMap(s => s.voids).filter(v => v.colorHex)
+  expect(coloured.length).toBeGreaterThan(0)
+  await page.goto('/#/hydration')
+  const count = page.locator('.instruments > div').filter({ has: page.locator('dt', { hasText: 'Voids with recorded colour' }) })
+  const shown = Number((await count.locator('dd').innerText()).trim().split(/\s/)[0]!.replaceAll(',', ''))
+  expect(shown).toBeGreaterThan(0)
+  const ribbon = page.getByRole('region', { name: 'Void colour ribbon', exact: true })
+  await expect(ribbon.locator('svg a').first()).toBeAttached()
+  const table = await openTable(ribbon)
+  expect(await table.getByRole('row').count()).toBeGreaterThan(1)
+})

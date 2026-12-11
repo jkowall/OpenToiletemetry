@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
 import { compileForDataset } from '#source/ui-core/replay/compile.ts'
@@ -9,8 +8,9 @@ import { eventDescriptions } from '../lib/replay-description.ts'
 import { shareCardSkin } from '../replay/export-skins.ts'
 import { stagePieceReadouts } from './piece-readouts.ts'
 import { createLabels } from './labels.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const demo: DerivedDataset = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8'))
+const demo: DerivedDataset = STAGE_EXAMPLES
 const id = 'hud.stool.pieces'
 
 function example(prefix: string) {

@@ -15,7 +15,9 @@ for (const width of [360, 1280]) {
     await expect(page.getByRole('heading', { name: 'Weather fixture' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Wearable fixture' })).toBeVisible()
     await expect(page.getByText('demo-weather', { exact: true })).toBeVisible()
-    await page.getByLabel('Daily toilet metric').selectOption('urine.day.volume')
+    // the median void volume, not the day total: a combined visit leaves its day without a
+    // total (F1), so too few days would pair for a correlation
+    await page.getByLabel('Daily toilet metric').selectOption('urine.day.median_void')
     const contextMetric = page.getByLabel('Context metric', { exact: true })
     const sleep = contextMetric.locator('option').filter({ hasText: 'Sleep duration' })
     await contextMetric.selectOption(await sleep.getAttribute('value') ?? '')

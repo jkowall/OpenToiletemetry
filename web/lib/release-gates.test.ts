@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
 import { M } from '../../src/contracts/metric-ids.ts'
+import { DEFAULT_SETTINGS } from '../../src/contracts/settings.ts'
+import { derive } from '../../src/derive/index.ts'
+import { generateSessions } from '../../src/synth/generate.ts'
 import { compile } from '../../src/script/index.ts'
 import { compilePlayground } from '#source/ui-core/replay/compile.ts'
 import { makeContext, makeSession, makeStool, makeVoid } from '../../src/script/testing.ts'
@@ -95,8 +98,17 @@ describe('release C5: the source dialog follows inputs that are metrics', () => 
     const series = groups.map(g => g.series)
     expect(series).toEqual(expect.arrayContaining(['urine.volume', 'urine.flow.avg', 'active-time.pee']))
     expect(sessionWideNote(session)).toBeNull()
-    const many = demo.sessions.find(s => s.voids.length > 1)!
+    // the real account has at most one volume row a visit, so the demo has no multi-void
+    // visit; the generator's doubleVoidRate option makes one
+    const doubles = derive(
+      generateSessions({ seed: 20261209, days: 20, endDate: '2026-11-30', timezone: 'America/New_York', doubleVoidRate: 0.2 }),
+      { ...DEFAULT_SETTINGS, timezone: 'America/New_York' },
+      { generatedAt: '2026-11-30T23:59:59Z', demo: true },
+    )
+    const many = doubles.sessions.find(s => s.voids.length > 1)!
+    expect(many).toBeDefined()
     expect(sessionWideNote(many)).toMatch(/whole session/)
+    expect(demo.sessions.filter(s => s.voids.length > 1)).toHaveLength(0)
   })
 })
 

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { Box3, Mesh, MeshStandardMaterial, Vector3 } from 'three'
 import { expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
@@ -9,8 +8,9 @@ import { BodyArc, pieceDimensions } from './spine.ts'
 import { createFormedWriter } from './stool-shape.ts'
 import { Surface } from './surface.ts'
 import { visualPieces } from './visual-pieces.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const dataset: DerivedDataset = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8'))
+const dataset: DerivedDataset = STAGE_EXAMPLES
 
 it.each(['08ebde3a', '46c980d7', '2cad6bce', '4c73cfdb', 'e70bd75a'])(
   'draws visibly different lengths and diameters in %s', prefix => {

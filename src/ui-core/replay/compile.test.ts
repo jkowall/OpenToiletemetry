@@ -5,6 +5,7 @@ import { validateScript } from '../../script/index.ts'
 import { formatDuration } from '../../script/format.ts'
 import { compileForDataset, compilePlayground } from './compile.ts'
 import { describeEvents, isReplayable, looseStoolLengthReason } from './describe.ts'
+import { isStoolSession } from '../lib/shape.ts'
 
 const ds = JSON.parse(
   readFileSync(new URL('../../../fixtures/demo/derived.json', import.meta.url), 'utf8'),
@@ -22,8 +23,12 @@ describe('compileForDataset on the demo dataset', () => {
       expect(describeEvents(out.script)).toHaveLength(out.script.events.length)
       if (isReplayable(out.script)) replayable++
     }
-    // nearly every session has something to draw; volume-less manual entries do not
-    expect(replayable).toBeGreaterThan(ds.sessions.length * 0.9)
+    // a session has something to draw when it has stool or a void with a volume; a device
+    // visit with neither activity (F5, about 13% of the demo) and a volume-less manual entry
+    // do not
+    const drawable = ds.sessions.filter((s) => isStoolSession(s) || s.voids.some((v) => v.volumeMl !== null)).length
+    expect(replayable).toBe(drawable)
+    expect(replayable).toBeGreaterThan(ds.sessions.length * 0.8)
     expect(replayable).toBeLessThan(ds.sessions.length)
   })
 
@@ -86,13 +91,13 @@ describe('release gate fixes on the demo dataset', () => {
   const byId = (prefix: string) => ds.sessions.find((s) => s.id.startsWith(prefix))!
 
   it('the wrap-up caption states the measured wrap-up, never the drawn remainder (honesty F3)', () => {
-    const session = byId('SE-917f4d2f')
-    expect(session.stool?.wrapUpS).toBe(101)
+    const session = byId('SE-8c82f499')
+    expect(session.stool?.wrapUpS).toBe(77)
     const out = compileForDataset(session, ds)
     if (!out.ok) throw new Error(out.error)
     const captions = out.script.events.flatMap((e) => (e.kind === 'caption' && e.text.startsWith('Wrap-up') ? [e.text] : []))
     expect(captions).toHaveLength(1)
-    expect(captions[0]).toContain(formatDuration(101))
+    expect(captions[0]).toContain(formatDuration(77))
     for (const s of ds.sessions) {
       if (!s.stool) continue
       const o = compileForDataset(s, ds)
@@ -107,7 +112,7 @@ describe('release gate fixes on the demo dataset', () => {
   })
 
   it('a session whose dataset gives a reason instead of a size shows the reason, not an assumed length or volume (honesty F3)', () => {
-    const session = byId('SE-5bae533a')
+    const session = byId('SE-fed15f26')
     expect(session.metrics['stool.length']).toMatchObject({ v: null, reason: 'poo.volume not present' })
     const out = compileForDataset(session, ds)
     if (!out.ok) throw new Error(out.error)
@@ -166,13 +171,13 @@ describe('release gate fixes on the demo dataset', () => {
 
 describe('real clock placements in the replay event list (honesty F3)', () => {
   it('paper and flush are modeled placements; the first evacuation sits at the measured time to first', () => {
-    const session = ds.sessions.find((s) => s.id.startsWith('SE-917f4d2f'))!
+    const session = ds.sessions.find((s) => s.id.startsWith('SE-8c82f499'))!
     const out = compileForDataset(session, ds)
     if (!out.ok) throw new Error(out.error)
     const items = describeEvents(out.script, session)
     for (const i of items.filter((x) => x.kind === 'paper' || x.kind === 'flush')) expect(i.realModeled, i.title).toBe(true)
     const stool = items.find((x) => x.kind === 'stool')!
-    expect(stool.realT0).toBeCloseTo(112, 0)
+    expect(stool.realT0).toBeCloseTo(114, 0)
     expect(stool.realModeled).toBeUndefined()
   })
 })

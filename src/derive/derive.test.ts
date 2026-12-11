@@ -5,7 +5,7 @@ import { toDatasetSettings, type Settings } from '../contracts/settings.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
 import { REGISTRY, derive } from './index.ts'
 import { realCombined, realNeither, realPeeOnly, realShapeSet, realStoolOnly } from './real-shape.ts'
-import { UTC_SETTINGS, collectNumbers, generateSessions, metric, rawSession } from './testing.ts'
+import { UTC_SETTINGS, collectNumbers, generateHostileSessions, generateSessions, metric, rawSession } from './testing.ts'
 import { addDays } from './time.ts'
 
 const OPTS = { generatedAt: '2026-12-09T12:00:00Z', demo: true }
@@ -143,10 +143,11 @@ describe('derive', () => {
   })
 
   it('is deterministic and does not depend on input order', () => {
-    const raw = generateSessions(300, 11)
-    const a = derive(raw, UTC_SETTINGS, OPTS)
-    const b = derive([...raw].reverse(), UTC_SETTINGS, OPTS)
-    expect(JSON.stringify(b)).toBe(JSON.stringify(a))
+    for (const raw of [generateSessions(300, 11), generateHostileSessions(300, 11)]) {
+      const a = derive(raw, UTC_SETTINGS, OPTS)
+      const b = derive([...raw].reverse(), UTC_SETTINGS, OPTS)
+      expect(JSON.stringify(b)).toBe(JSON.stringify(a))
+    }
   })
 
   it('does not mutate its inputs', () => {
@@ -335,8 +336,11 @@ describe('derive', () => {
     assertHonest(ds)
   })
 
-  it('handles 6000 generated sessions quickly with an honest, finite output', () => {
-    const raw = generateSessions(6000, 42)
+  it.each([
+    ['real-shaped', generateSessions],
+    ['hostile', generateHostileSessions],
+  ] as const)('handles 6000 %s generated sessions quickly with an honest, finite output', (_label, generate) => {
+    const raw = generate(6000, 42)
     // the generated history runs into 2027; generatedAt must not precede it, or the
     // plausibility bound (start <= generatedAt + 2 days) drops the later sessions
     const lastStart = Math.max(...raw.map((r) => Date.parse(r.startTime)))

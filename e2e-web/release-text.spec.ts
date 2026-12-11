@@ -7,7 +7,9 @@ test.use({ reducedMotion: 'reduce' })
 
 test('honesty F1: a void without device flow shows no number under the average flow or flow time', async ({ page }) => {
   const data = demoDerivedJson() as unknown as DerivedDataset
-  const session = data.sessions.find(s => s.voids.length === 1 && !s.voids[0]!.flowAvailable &&
+  // flowAvailable gates the peak only; a void with an average and no peak is not one
+  // without device flow (H3), so both flags must be off.
+  const session = data.sessions.find(s => s.voids.length === 1 && !s.voids[0]!.flowAvailable && !s.voids[0]!.avgFlowAvailable &&
     (s.voids[0]!.volumeMl ?? 0) > 0 && (s.voids[0]!.activeS ?? 0) > 0)
   if (!session) throw new Error('The demo fixture needs a void with volume and active time but no flow.')
   const region = await openReplay(page, session.id)

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { Mesh, PerspectiveCamera, Ray, Raycaster, Triangle, Vector2, Vector3 } from 'three'
 import { expect, it } from 'vitest'
 import type { DerivedDataset } from '../../src/contracts/derived.ts'
@@ -10,8 +9,9 @@ import { createMatter } from './matter.ts'
 import { createCeramics } from './porcelain.ts'
 import { bowlProfile, SEAT_RISE } from './profile.ts'
 import { visualPieces } from './visual-pieces.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const data = JSON.parse(readFileSync(new URL('../../fixtures/demo/derived.json',import.meta.url),'utf8')) as DerivedDataset
+const data = STAGE_EXAMPLES
 const cases = ['08ebde3a','46c980d7','2cad6bce','4c73cfdb','b21086de','e70bd75a','62ef3061','060543bf','ebe92487','332b4a29']
 
 // Index the actual seat triangles by their horizontal bounds. A vertical ray

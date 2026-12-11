@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Rng } from '../contracts/emission.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
@@ -12,7 +12,8 @@ const TZ = 'America/New_York'
 const OPTS = { seed: 20261209, days: 180, endDate: '2026-12-08' }
 const sessions = generateSessions(OPTS)
 
-const RFC3339_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
+/** UTC with a Z suffix and 0, 3 or 6 fractional digits, as the real API writes timestamps. */
+const RFC3339_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3}|\.\d{6})?Z$/
 const ms = (t: string): number => Date.parse(t)
 const rows = (s: ThroneSession, series: string) => (s.metrics ?? []).filter((m) => m.series === series)
 const num = (s: ThroneSession, series: string): number | null => {
@@ -21,6 +22,14 @@ const num = (s: ThroneSession, series: string): number | null => {
 }
 const device = sessions.filter((s) => s.type === 'THRONE_DEVICE')
 const voidSessions = sessions.filter((s) => s.hasUrination && (s.metrics ?? []).some((m) => m.series === 'urine.volume'))
+/** device visits with urination, with or without stool (every one carries osmolality and colour) */
+const urinations = device.filter((s) => s.hasUrination)
+const stoolDevice = device.filter((s) => s.hasStool)
+const median = (xs: number[]): number => {
+  const v = [...xs].sort((a, b) => a - b)
+  const m = Math.floor(v.length / 2)
+  return v.length % 2 === 1 ? v[m]! : (v[m - 1]! + v[m]!) / 2
+}
 
 function mean(xs: number[]): number {
   return xs.reduce((a, b) => a + b, 0) / xs.length
@@ -67,15 +76,29 @@ describe('committed fixture', () => {
     expect(file).toBe(serializeSessions(generateDemoSessions()))
     expect(file.endsWith(']\n')).toBe(true)
   })
+  it('keeps the derived demo under 12 MB (the colour series is bounded for the fixture budget)', () => {
+    // scripts/check-fixtures.ts fails any fixture file above 15 MB; derived.json repeats every
+    // colour row in rawSeries, so the demo keeps the per-void series short (F3)
+    expect(statSync(new URL('../../fixtures/demo/derived.json', import.meta.url)).size).toBeLessThan(12 * 1024 * 1024)
+    expect(statSync(new URL('../../fixtures/demo/sessions.json', import.meta.url)).size).toBeLessThan(12 * 1024 * 1024)
+  })
 })
 
 describe('wire format', () => {
-  it('uses strings for every metric value, and valid UTC timestamps', () => {
+  it('uses strings for every metric value, and valid UTC timestamps with 0, 3 or 6 fractional digits', () => {
+    const digits = new Set<number>()
+    const fraction = (t: string): number => /\.(\d+)Z$/.exec(t)?.[1]?.length ?? 0
     for (const s of sessions) {
       for (const k of ['startTime', 'endTime', 'created', 'updated'] as const) {
         expect(s[k]).toMatch(RFC3339_Z)
-        expect(new Date(ms(s[k])).toISOString().replace('.000Z', 'Z')).toBe(s[k])
+        // the instant to the millisecond is what the string says
+        expect(new Date(ms(s[k])).toISOString().slice(0, 23)).toBe(s[k].length === 20 ? `${s[k].slice(0, 19)}.000` : s[k].slice(0, 23))
+        digits.add(fraction(s[k]))
       }
+      // created and updated always carry 6 digits; endTime keeps the start's precision
+      expect(fraction(s.created), s.id).toBe(6)
+      expect(fraction(s.updated), s.id).toBe(6)
+      expect(fraction(s.endTime), s.id).toBe(fraction(s.startTime))
       expect(s.status).toBe('DONE')
       expect(s.deletedAt).toBeNull()
       expect(s.userId).toBe('demo-user')
@@ -84,10 +107,29 @@ describe('wire format', () => {
       for (const m of s.metrics ?? []) {
         expect(typeof m.value).toBe('string')
         expect(m.timestamp).toMatch(RFC3339_Z)
+        digits.add(fraction(m.timestamp))
         expect(ms(m.timestamp)).toBeGreaterThanOrEqual(ms(s.startTime))
         expect(ms(m.timestamp)).toBeLessThanOrEqual(ms(s.endTime))
       }
     }
+    expect([...digits].sort()).toEqual([0, 3, 6])
+  })
+  it('stamps every series but colour at startTime, except a repeated bss or gut score on 3 to 10% of stool visits (F3, F4, F10)', () => {
+    let repeated = 0
+    for (const s of sessions) {
+      const later = (s.metrics ?? []).filter((m) => m.series !== 'urine.color.avg' && m.timestamp !== s.startTime)
+      for (const m of later) {
+        expect(['bss', 'gut-health.score'], `${s.id} ${m.series}`).toContain(m.series)
+        expect(ms(m.timestamp), s.id).toBeGreaterThan(ms(s.startTime))
+      }
+      if (later.length > 0) {
+        repeated++
+        // the repeat has the same value as the row at the start
+        for (const m of later) expect(m.value, s.id).toBe(rows(s, m.series)[0]!.value)
+      }
+    }
+    expect(repeated / stoolDevice.length).toBeGreaterThan(0.03)
+    expect(repeated / stoolDevice.length).toBeLessThan(0.1)
   })
   it('has unique ids and no token-shaped text', () => {
     expect(new Set(sessions.map((s) => s.id)).size).toBe(sessions.length)
@@ -99,16 +141,44 @@ describe('wire format', () => {
       for (const m of s.metrics ?? []) {
         if (m.series.startsWith('active-time.')) {
           expect(m.value).toMatch(/^\d+$/)
-          expect(Number(m.value)).toBeGreaterThanOrEqual(1_000_000)
           seen++
         }
       }
-      if (s.bathroomHabits) {
+      if (s.bathroomHabits && s.bathroomHabits.numberOfEvacuations !== null) {
         expect(s.bathroomHabits.numberOfEvacuations).toMatch(/^\d+$/)
         expect(s.bathroomHabits.totalTpWads).toMatch(/^\d+$/)
       }
     }
     expect(seen).toBeGreaterThan(1000)
+  })
+  it('puts all three active-time rows on every device session, "0" for an activity that did not happen (F5)', () => {
+    for (const s of device) {
+      const pee = rows(s, 'active-time.pee')
+      const poo = rows(s, 'active-time.poo')
+      const total = rows(s, 'active-time.total')
+      expect([pee.length, poo.length, total.length], s.id).toEqual([1, 1, 1])
+      expect(Number(total[0]!.value), s.id).toBe(Number(pee[0]!.value) + Number(poo[0]!.value))
+      // a present activity is at least a second; an absent one is exactly '0'
+      if (s.hasUrination) expect(Number(pee[0]!.value), s.id).toBeGreaterThanOrEqual(1_000_000)
+      else expect(pee[0]!.value, s.id).toBe('0')
+      if (s.hasStool) expect(Number(poo[0]!.value), s.id).toBeGreaterThanOrEqual(1_000_000)
+      else expect(poo[0]!.value, s.id).toBe('0')
+    }
+  })
+  it('has device sessions with neither activity (10 to 15%) and a few stool-only ones (F5, F11)', () => {
+    const neither = device.filter((s) => !s.hasStool && !s.hasUrination)
+    expect(neither.length / device.length).toBeGreaterThan(0.1)
+    expect(neither.length / device.length).toBeLessThan(0.15)
+    for (const s of neither) {
+      expect((s.metrics ?? []).map((m) => `${m.series}=${m.value}`).sort(), s.id).toEqual([
+        'active-time.pee=0',
+        'active-time.poo=0',
+        'active-time.total=0',
+      ])
+    }
+    const stoolOnly = device.filter((s) => s.hasStool && !s.hasUrination)
+    expect(stoolOnly.length / device.length).toBeGreaterThan(0.005)
+    expect(stoolOnly.length / device.length).toBeLessThan(0.04)
   })
   it('is chronological and ends on the requested day', () => {
     const starts = sessions.map((s) => ms(s.startTime))
@@ -153,18 +223,57 @@ describe('volume of data', () => {
 
 describe('urine features', () => {
   const urOnly = device.filter((s) => s.hasUrination && !s.hasStool)
-  it('has flow series on about 55% of urination-only sessions and none on seated ones', () => {
-    const withFlow = urOnly.filter((s) => rows(s, 'urine.flow.max').length > 0)
-    const share = withFlow.length / urOnly.length
-    expect(share).toBeGreaterThan(0.45)
-    expect(share).toBeLessThan(0.65)
-    expect(urOnly.length - withFlow.length).toBeGreaterThan(0)
-    for (const s of device.filter((x) => x.hasStool && x.hasUrination)) {
-      expect(rows(s, 'urine.flow.max')).toHaveLength(0)
+  it('has flow on 90 to 98% of pee-only sessions, the peak missing on 12 to 25% of those (F1, F2)', () => {
+    const withAvg = urOnly.filter((s) => rows(s, 'urine.flow.avg').length > 0)
+    const share = withAvg.length / urOnly.length
+    expect(share).toBeGreaterThan(0.9)
+    expect(share).toBeLessThan(0.98)
+    // every pee-only visit has a volume; the flow rows come with it
+    for (const s of urOnly) expect(rows(s, 'urine.volume'), s.id).toHaveLength(1)
+    const noMax = withAvg.filter((s) => rows(s, 'urine.flow.max').length === 0)
+    expect(noMax.length / withAvg.length).toBeGreaterThan(0.12)
+    expect(noMax.length / withAvg.length).toBeLessThan(0.25)
+    // a peak never comes without its average
+    for (const s of urOnly) {
+      if (rows(s, 'urine.flow.max').length > 0) expect(rows(s, 'urine.flow.avg'), s.id).toHaveLength(1)
     }
-    for (const s of withFlow) {
-      expect(rows(s, 'urine.flow.avg').length).toBe(rows(s, 'urine.flow.max').length)
+  })
+  it('never sends volume or flow on a visit with stool, but keeps osmolality, hydration and colour (F1)', () => {
+    const combined = device.filter((x) => x.hasStool && x.hasUrination)
+    expect(combined.length).toBeGreaterThan(100)
+    for (const s of combined) {
+      for (const series of ['urine.volume', 'urine.flow.avg', 'urine.flow.max']) expect(rows(s, series), `${s.id} ${series}`).toHaveLength(0)
+      expect(rows(s, 'urine.osmolality.max-estimate'), s.id).toHaveLength(1)
+      expect(rows(s, 'hydration'), s.id).toHaveLength(1)
+      expect(rows(s, 'urine.color.avg').length, s.id).toBeGreaterThan(20)
     }
+  })
+  it('sends hydration on every device urination and at most one urine.volume row a visit (F13)', () => {
+    for (const s of urinations) expect(rows(s, 'hydration'), s.id).toHaveLength(1)
+    for (const s of sessions) expect(rows(s, 'urine.volume').length, s.id).toBeLessThanOrEqual(1)
+  })
+  it('sends colour as a series strictly inside (startTime, endTime], more than 20 rows a void, a few at the real maximum (F3)', () => {
+    const counts: number[] = []
+    for (const s of urinations) {
+      const colour = rows(s, 'urine.color.avg')
+      counts.push(colour.length)
+      expect(colour.length, s.id).toBeGreaterThan(20)
+      let prev = ms(s.startTime)
+      for (const m of colour) {
+        expect(m.value, s.id).toMatch(/^#[0-9a-f]{6}$/)
+        expect(ms(m.timestamp), s.id).toBeGreaterThan(prev)
+        expect(ms(m.timestamp), s.id).toBeLessThanOrEqual(ms(s.endTime))
+        prev = ms(m.timestamp)
+      }
+    }
+    for (const s of sessions.filter((x) => !(x.type === 'THRONE_DEVICE' && x.hasUrination))) {
+      expect(rows(s, 'urine.color.avg'), s.id).toHaveLength(0)
+    }
+    expect(counts.filter((n) => n === 488).length).toBeGreaterThanOrEqual(3)
+    expect(Math.max(...counts)).toBe(488)
+    const typical = counts.filter((n) => n !== 488)
+    expect(Math.min(...typical)).toBeGreaterThanOrEqual(24)
+    expect(Math.max(...typical)).toBeLessThanOrEqual(60)
   })
   it('follows a square-root law for Qmax with Qavg/Qmax in 0.5 to 0.7', () => {
     const sv: number[] = []
@@ -193,7 +302,7 @@ describe('urine features', () => {
     expect(sxy / sxx).toBeGreaterThan(0.12)
     expect(sxy / sxx).toBeLessThan(0.25)
   })
-  it('active-time.pee exceeds flow time, occasionally by a lot', () => {
+  it('active-time.pee is about flow time / 0.91, occasionally much longer (F4)', () => {
     const ratios: number[] = []
     for (const s of voidSessions) {
       const v = rows(s, 'urine.volume')
@@ -203,8 +312,10 @@ describe('urine features', () => {
       ratios.push(num(s, 'active-time.pee')! / 1e6 / flowTime)
     }
     expect(Math.min(...ratios)).toBeGreaterThan(0.97)
-    expect(ratios.filter((x) => x > 1.6).length).toBeGreaterThan(5)
-    expect(ratios.filter((x) => x < 1.3).length / ratios.length).toBeGreaterThan(0.8)
+    expect(median(ratios)).toBeGreaterThan(1.07)
+    expect(median(ratios)).toBeLessThan(1.13)
+    expect(ratios.filter((x) => x > 1.5).length).toBeGreaterThan(5)
+    expect(ratios.filter((x) => x < 1.3).length / ratios.length).toBeGreaterThan(0.85)
   })
   it('correlates osmolality with colour and concentrates morning voids', () => {
     const osm: number[] = []
@@ -213,10 +324,9 @@ describe('urine features', () => {
     const other: number[] = []
     for (const s of voidSessions) {
       const o = rows(s, 'urine.osmolality.max-estimate')[0]
-      const c = rows(s, 'urine.color.avg')[0]
-      expect(c!.value).toMatch(/^#[0-9a-f]{6}$/)
       osm.push(Number(o!.value))
-      green.push(parseInt(c!.value.slice(3, 5), 16))
+      // the colour of a void is the median of its series
+      green.push(median(rows(s, 'urine.color.avg').map((c) => parseInt(c.value.slice(3, 5), 16))))
       const h = localHour(ms(s.startTime), TZ)
       if (h >= 6 && h < 10) morning.push(Number(o!.value))
       else if (h >= 11 && h < 21) other.push(Number(o!.value))
@@ -238,20 +348,27 @@ describe('urine features', () => {
     })
     expect(night.length).toBeGreaterThan(8)
   })
-  it('has double voids with matching pairs at distinct timestamps', () => {
-    const doubles = voidSessions.filter((s) => rows(s, 'urine.volume').length === 2)
-    const share = doubles.length / voidSessions.length
-    expect(doubles.length).toBeGreaterThan(5)
+  it('has no double voids by default; with doubleVoidRate the pairs sit at distinct timestamps', () => {
+    expect(voidSessions.filter((s) => rows(s, 'urine.volume').length > 1)).toHaveLength(0)
+    const withDoubles = generateSessions({ ...OPTS, days: 60, doubleVoidRate: 0.03 })
+    const vs = withDoubles.filter((s) => rows(s, 'urine.volume').length > 0)
+    const doubles = vs.filter((s) => rows(s, 'urine.volume').length === 2)
+    const share = doubles.length / vs.length
+    expect(doubles.length).toBeGreaterThan(3)
     expect(share).toBeGreaterThan(0.01)
-    expect(share).toBeLessThan(0.06)
+    expect(share).toBeLessThan(0.07)
     for (const s of doubles) {
       const vols = rows(s, 'urine.volume')
-      expect(vols[0]!.timestamp).not.toBe(vols[1]!.timestamp)
+      // the first part starts the visit; the second at its own, later start
+      expect(vols[0]!.timestamp).toBe(s.startTime)
+      expect(ms(vols[1]!.timestamp)).toBeGreaterThan(ms(vols[0]!.timestamp))
       expect(rows(s, 'urine.osmolality.max-estimate')).toHaveLength(2)
-      expect(rows(s, 'urine.color.avg')).toHaveLength(2)
       expect(rows(s, 'active-time.pee')).toHaveLength(1)
-      const flow = rows(s, 'urine.flow.max').length
-      expect([0, 2]).toContain(flow)
+      // each part has its own colour rows, the second part's after its volume row
+      const colour = rows(s, 'urine.color.avg')
+      expect(colour.filter((m) => ms(m.timestamp) > ms(vols[1]!.timestamp)).length).toBeGreaterThan(20)
+      expect(colour.filter((m) => ms(m.timestamp) <= ms(vols[1]!.timestamp)).length).toBeGreaterThan(20)
+      expect([0, 2]).toContain(rows(s, 'urine.flow.avg').length)
     }
   })
 })
@@ -281,38 +398,79 @@ describe('stool features', () => {
     }
     expect(best).toBeGreaterThanOrEqual(4)
   })
-  it('has combined pee+poo sessions and the three stool classes', () => {
+  it('has combined pee+poo sessions and the three stool classes, one class row each a visit (F6)', () => {
     expect(sessions.filter((s) => s.hasStool && s.hasUrination).length).toBeGreaterThan(30)
     for (const series of ['poo.buoyancy', 'poo.diameter', 'poo.volume']) {
       const values = new Set(stool.flatMap((s) => rows(s, series).map((m) => m.value)))
       expect(values.size).toBe(3)
+      for (const s of stoolDevice) expect(rows(s, series), `${s.id} ${series}`).toHaveLength(1)
     }
   })
-  it('has structured bathroom habits that match the series', () => {
-    let withObject = 0
-    for (const s of device.filter((x) => x.hasStool)) {
-      const h = s.bathroomHabits
-      if (h) {
-        withObject++
+  it('reports more than one evacuation on 65 to 80% of stool visits (F6)', () => {
+    const counted = stoolDevice.filter((s) => s.bathroomHabits?.numberOfEvacuations != null)
+    const many = counted.filter((s) => Number(s.bathroomHabits!.numberOfEvacuations) > 1)
+    expect(many.length / counted.length).toBeGreaterThan(0.65)
+    expect(many.length / counted.length).toBeLessThan(0.8)
+  })
+  it('has structured bathroom habits that match the series, and all-null habits on about 29% of stool visits (F7)', () => {
+    let withValues = 0
+    let allNull = 0
+    for (const s of stoolDevice) {
+      const h = s.bathroomHabits!
+      expect(h, s.id).toBeDefined()
+      if (h.totalSessionTimeS !== null) {
+        withValues++
         expect(h.timeToFirstEvacuationS! + h.activeEvacuationTimeS! + h.wrapUpTimeS!).toBe(h.totalSessionTimeS)
         expect(String(h.totalTpWads)).toBe(rows(s, 'bathroom-habits.total-number-tp-wads')[0]!.value)
         expect(String(h.timeToFirstEvacuationS)).toBe(rows(s, 'bathroom-habits.time-to-first-evacuation-s')[0]!.value)
         expect((ms(s.endTime) - ms(s.startTime)) / 1000).toBe(h.totalSessionTimeS)
       } else {
-        expect(rows(s, 'bathroom-habits.total-session-time-s')).toHaveLength(1)
+        allNull++
+        expect(Object.values(h).every((x) => x === null), s.id).toBe(true)
+        // no habits series and no poo time-to-first either
+        expect((s.metrics ?? []).filter((m) => m.series.startsWith('bathroom-habits.') || m.series === 'poo.time-to-first-evacuation'), s.id).toHaveLength(0)
       }
     }
-    expect(withObject).toBeGreaterThan(100)
+    expect(withValues).toBeGreaterThan(100)
+    expect(allNull / stoolDevice.length).toBeGreaterThan(0.2)
+    expect(allNull / stoolDevice.length).toBeLessThan(0.4)
+    // a device visit without stool sends the habits object with every field null
+    for (const s of device.filter((x) => !x.hasStool)) {
+      expect(Object.values(s.bathroomHabits ?? { missing: 1 }).every((x) => x === null), s.id).toBe(true)
+    }
+  })
+  it('poo.time-to-first-evacuation agrees with the habits value on only about 20% of stool visits (F8)', () => {
+    const both = stoolDevice.filter((s) => rows(s, 'poo.time-to-first-evacuation').length === 1 && s.bathroomHabits?.timeToFirstEvacuationS != null)
+    expect(both.length).toBeGreaterThan(80)
+    const agree = both.filter((s) => Number(rows(s, 'poo.time-to-first-evacuation')[0]!.value) === s.bathroomHabits!.timeToFirstEvacuationS)
+    expect(agree.length / both.length).toBeGreaterThan(0.1)
+    expect(agree.length / both.length).toBeLessThan(0.35)
+  })
+  it('sends the free-text user inputs, when at all, as empty JSON arrays (F12)', () => {
+    const inputs = sessions.flatMap((s) => (s.metrics ?? []).filter((m) => m.series === 'user-input.stool-features' || m.series === 'user-input.symptoms'))
+    expect(inputs.length).toBeGreaterThan(5)
+    for (const m of inputs) expect(m.value).toBe('[]')
   })
   it('uses more tissue for looser stools', () => {
     const wads = (pred: (b: number) => boolean): number[] =>
       device
-        .filter((s) => s.hasStool && pred(bssOf(s)))
+        .filter((s) => s.hasStool && pred(bssOf(s)) && rows(s, 'bathroom-habits.total-number-tp-wads').length > 0)
         .map((s) => num(s, 'bathroom-habits.total-number-tp-wads')!)
     expect(mean(wads((b) => b >= 6))).toBeGreaterThan(mean(wads((b) => b === 3 || b === 4)) + 1.5)
   })
-  it('has user-input.bss on some sessions, taking precedence in scores', () => {
-    const withUser = stool.filter((s) => rows(s, 'user-input.bss').length > 0)
+  it('sends no user-input.bss or user-input.poo-size by default, and the score card equals every bss row (F10)', () => {
+    expect(sessions.filter((s) => rows(s, 'user-input.bss').length + rows(s, 'user-input.poo-size').length > 0)).toHaveLength(0)
+    let checked = 0
+    for (const s of stool) {
+      if (typeof s.scores?.bristolStoolScale !== 'number') continue
+      for (const m of rows(s, 'bss')) expect(Number(m.value), s.id).toBe(s.scores.bristolStoolScale)
+      checked++
+    }
+    expect(checked).toBeGreaterThan(100)
+  })
+  it('with userInputs, has user-input.bss on some sessions, taking precedence in scores', () => {
+    const withOption = generateSessions({ ...OPTS, userInputs: true }).filter((s) => s.hasStool)
+    const withUser = withOption.filter((s) => rows(s, 'user-input.bss').length > 0)
     expect(withUser.length).toBeGreaterThan(20)
     let checked = 0
     for (const s of withUser) {
@@ -327,8 +485,10 @@ describe('stool features', () => {
 describe('scores, insights and session kinds', () => {
   it('has scores on most sessions with some null or absent', () => {
     const stoolDev = device.filter((s) => s.hasStool)
-    const hasHabits = stoolDev.filter((s) => typeof s.scores?.bathroomHabitsScore === 'number').length
-    expect(hasHabits / stoolDev.length).toBeGreaterThan(0.7)
+    // among stool visits whose habits values are reported (F7 nulls them on about 29%)
+    const withHabits = stoolDev.filter((s) => s.bathroomHabits?.totalSessionTimeS != null)
+    const hasHabits = withHabits.filter((s) => typeof s.scores?.bathroomHabitsScore === 'number').length
+    expect(hasHabits / withHabits.length).toBeGreaterThan(0.7)
     expect(stoolDev.filter((s) => s.scores?.bathroomHabitsScore === null).length).toBeGreaterThan(0)
     expect(stoolDev.filter((s) => s.scores && !('gutHealthScore' in s.scores)).length).toBeGreaterThan(0)
     expect(device.filter((s) => s.scores && 'hydrationScore' in s.scores).length).toBeGreaterThan(100)
@@ -398,9 +558,14 @@ describe('scores, insights and session kinds', () => {
       }
       if (i.hydration !== undefined) {
         seen.hydration++
-        // the volume-weighted mean of the osmolality rows of this visit
+        // the volume-weighted mean of the osmolality rows of this visit (a visit with stool
+        // carries no volume, F1, and has one osmolality row: its value)
         const vols = rows(s, 'urine.volume').map((m) => Number(m.value))
         const osm = rows(s, 'urine.osmolality.max-estimate').map((m) => Number(m.value))
+        if (vols.length === 0) {
+          expect(osm.length, s.id).toBe(1)
+          vols.push(1)
+        }
         expect(osm.length, s.id).toBe(vols.length)
         const total = vols.reduce((a, b) => a + b, 0)
         const weighted = osm.reduce((a, o, k) => a + o * vols[k]!, 0) / total
@@ -440,9 +605,18 @@ describe('scores, insights and session kinds', () => {
       const list = sessions.filter((s) => s.type === type)
       expect(list.length).toBeGreaterThan(0)
       for (const s of list) {
-        expect((s.metrics ?? []).some((m) => m.series.startsWith('active-time.') || m.series.startsWith('urine.'))).toBe(false)
+        expect((s.metrics ?? []).some((m) => m.series.startsWith('active-time.') || m.series.startsWith('urine.') || m.series === 'hydration')).toBe(false)
         expect(s.bathroomHabits).toBeUndefined()
       }
+    }
+  })
+  it('APP_IMAGE (photo) sessions carry a Bristol type and a gut score, as rows and on the score card (F9)', () => {
+    const photos = sessions.filter((s) => s.type === 'APP_IMAGE')
+    expect(photos.length).toBeGreaterThan(2)
+    for (const s of photos) {
+      expect((s.metrics ?? []).map((m) => m.series).sort(), s.id).toEqual(['bss', 'gut-health.score'])
+      expect(s.scores?.bristolStoolScale, s.id).toBe(num(s, 'bss'))
+      expect(s.scores?.gutHealthScore, s.id).toBe(num(s, 'gut-health.score'))
     }
   })
   it('has a 5-day gap and low-coverage days', () => {

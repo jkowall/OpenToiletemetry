@@ -7,7 +7,9 @@ import { NON_AFFILIATION, NON_AFFILIATION_SHORT, RECONSTRUCTION_NOTE, WELLNESS_N
 import { M } from '../src/contracts/metric-ids.ts'
 import { fmtNumber, formatMetricValue } from '#source/ui-core/lib/format.ts'
 import { compileForDataset } from '#source/ui-core/replay/compile.ts'
-import { narrativeScript } from '../web/lib/narrative.ts'
+import { activeCaptions, GAP_CAPTION_TEXT, narrativeScript } from '../web/lib/narrative.ts'
+import { NO_FLOW_WITH_STOOL } from '../web/lib/coverage.ts'
+import { NO_STOOL_OBSERVATION } from '../web/views/session/records.ts'
 
 const sessions = pickSessions()
 test('HUD and transcript name the evidence for each readout', async ({ page }) => {
@@ -253,3 +255,114 @@ for (const bristol of [6, 7]) {
     }
   })
 }
+
+// The demo is generated in the real account's API shape (B4). These pin what the views do
+// with each kind of visit it contains.
+
+/** The replay captions of a demo session, as the deck shows them. */
+function demoCaptions(data: DerivedDataset, id: string): string[] {
+  const session = data.sessions.find(s => s.id === id)!
+  const compiled = compileForDataset(session, data)
+  if (!compiled.ok) throw new Error(compiled.error)
+  return narrativeScript(compiled.script, session).events.flatMap(e => e.kind === 'caption' ? [e.text] : [])
+}
+
+test('a demo pee-only session shows no stool readout and no stool wrap-up', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  const session = data.sessions.find(s => s.id === sessions.urine)!
+  expect(session.hasStool).toBe(false)
+  // The API sends a zero active-time.poo row on this visit; it is no stool evidence (H1).
+  const captions = demoCaptions(data, session.id)
+  // The only "Wrap-up" a pee-only replay may show is the honest layout remainder (F2),
+  // never the stool's measured or unmeasured wrap-up.
+  expect(captions.filter(t => t.startsWith('Wrap-up') && !t.startsWith('Wrap-up not measured; replay interval '))).toEqual([])
+  const replay = await openReplay(page, session.id)
+  const hud = replay.locator('[aria-label="Replay HUD"]')
+  await expect(hud.locator('.fact').first()).toBeAttached()
+  await expect(hud.locator('[data-metric^="stool."]')).toHaveCount(0)
+  const events = replay.getByRole('region', { name: 'What you are seeing' })
+  await expect(events.locator('summary .name', { hasText: /^Stool\b/ })).toHaveCount(0)
+  await expect(events).not.toContainText(/Wrap-up \d[^;]*\((measured|duration not measured)/)
+  const detail = page.locator('details.record-detail')
+  await detail.locator('summary').click()
+  await expect(detail.getByText(NO_STOOL_OBSERVATION, { exact: true })).toBeVisible()
+})
+
+test('a demo visit with neither urination nor stool has nothing to replay and no urination caption', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  // Three zero active-time rows only (F5, F11): about one visit in eight on the real account.
+  const session = data.sessions.find(s => s.type === 'THRONE_DEVICE' && !s.hasUrination && !s.hasStool && s.voids.length === 0)
+  if (!session) throw new Error('the demo fixture needs a visit with neither urination nor stool')
+  expect(demoCaptions(data, session.id).filter(t => t.startsWith('Urination'))).toEqual([])
+  await page.goto('/#/session/' + encodeURIComponent(session.id))
+  const replay = page.getByRole('region', { name: 'Session replay', exact: true })
+  await expect(replay.getByText('Nothing to replay', { exact: true })).toBeVisible()
+  await expect(replay).toContainText('no measured urination, stool or paper use')
+  await expect(page.getByRole('main')).not.toContainText('Urination detected')
+})
+
+test('a demo void with an average but no peak shows a measured average flow', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  // About 18% of the device's flow voids carry flow.avg without flow.max (F2, H3).
+  const session = data.sessions.find(s => !s.hasStool && s.voids.length === 1 && s.voids[0]!.avgFlowAvailable && !s.voids[0]!.flowAvailable)
+  if (!session) throw new Error('the demo fixture needs a void with an average flow and no peak')
+  const compiled = compileForDataset(session, data)
+  if (!compiled.ok) throw new Error(compiled.error)
+  const item = compiled.script.hud.find(h => h.id === M.urineFlowAvg)!
+  expect(item.kind).toBe('measured')
+  const replay = await openReplay(page, session.id)
+  if (item.t0 !== undefined) await replay.getByLabel('Replay time').fill((item.t0 + .1).toFixed(2))
+  const row = replay.locator('[aria-label="Replay HUD"] [data-metric="' + M.urineFlowAvg + '"]').first()
+  await expect(row.locator('dt')).toHaveText('Average flow')
+  await expect(row.locator('.badge')).toHaveAttribute('data-kind', 'measured')
+  const detail = page.locator('details.record-detail')
+  await detail.locator('summary').click()
+  await expect(detail.getByText('Peak flow was not reported; average flow is usable.', { exact: false })).toBeVisible()
+})
+
+test('the typical demo void is drawn without a gap caption', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  // Active time runs about 1/0.91 of the flow time on the device (F4): onset and tail
+  // detection, not an interruption. Take the pee-only void nearest that median.
+  const ratio = (s: DerivedDataset['sessions'][number]) => {
+    const v = s.voids[0]!, flowTime = v.metrics[M.urineFlowTime]?.v
+    return typeof flowTime === 'number' && v.activeS ? v.activeS / flowTime : null
+  }
+  /** The gap caption shows while the drawn stream has a zero-rate span between lobes. */
+  const gapShown = (s: DerivedDataset['sessions'][number]) => {
+    const compiled = compileForDataset(s, data)
+    if (!compiled.ok) throw new Error(compiled.error)
+    const chart = narrativeScript(compiled.script, s)
+    for (let t = 0; t < chart.durationS; t += .05) if (activeCaptions(chart, t).some(c => c.text === GAP_CAPTION_TEXT)) return true
+    return false
+  }
+  const pee = data.sessions.filter(s => !s.hasStool && s.voids.length === 1 && s.voids[0]!.flowAvailable && ratio(s) !== null)
+  const typical = pee.reduce((a, b) => Math.abs(ratio(b)! - 1 / .91) < Math.abs(ratio(a)! - 1 / .91) ? b : a)
+  expect(gapShown(typical)).toBe(false)
+  // Across the demo a gap is the exception: the generator's intermittent voids (about 5%).
+  const sample = pee.slice(0, 200)
+  const gaps = sample.filter(gapShown).length
+  expect(gaps).toBeGreaterThan(0)
+  expect(gaps).toBeLessThan(sample.length * .1)
+  const replay = await openReplay(page, typical.id)
+  await expect(replay.getByRole('region', { name: 'What you are seeing' })).not.toContainText(GAP_CAPTION_TEXT)
+  await replay.getByRole('button', { name: 'Play', exact: true }).click()
+  await expect(replay.locator('.captions')).not.toContainText(GAP_CAPTION_TEXT)
+})
+
+test('a demo combined visit explains the missing volume and labels its colour measured', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  const session = data.sessions.find(s => s.id === sessions.combined)!
+  // F1: the device reports no volume or flow for a urination in a visit with stool.
+  expect(session.voids[0]!.volumeMl).toBeNull()
+  expect(session.voids[0]!.colorHex).toMatch(/^#[0-9a-f]{6}$/i)
+  const replay = await openReplay(page, session.id)
+  expect(demoCaptions(data, session.id).some(t => t.startsWith('Urination detected, volume not measured'))).toBe(true)
+  await expect(replay.getByRole('region', { name: 'What you are seeing' }).locator('summary .name', { hasText: /^Stool 1\b/ })).toBeVisible()
+  const detail = page.locator('details.record-detail')
+  await detail.locator('summary').click()
+  const voidRecord = detail.locator('article.void').first()
+  await expect(voidRecord.locator('.note')).toContainText(NO_FLOW_WITH_STOOL)
+  const colour = voidRecord.locator('.observations > div').filter({ has: page.locator('dt', { hasText: /^Colour$/ }) })
+  await expect(colour.locator('.badge')).toHaveAttribute('data-kind', 'measured')
+})

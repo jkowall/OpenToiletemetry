@@ -44,7 +44,8 @@ for (const width of [360, 1280]) {
       await expect(chart.locator('[aria-label="tip"]')).toContainText(/observed\s*gap/i)
     }
     await chart.getByText('View data as a table').click()
-    const first = fixture.days[0]!
+    // a combined visit leaves its day without a volume total (F1), so most demo days have none
+    const first = fixture.days.find(d => typeof d.metrics['urine.day.volume']?.v === 'number')!
     const row = chart.getByRole('row').filter({ has: page.getByRole('cell', { name: first.day, exact: true }) })
     const cell = await row.getByRole('cell').nth(1).innerText()
     expect(Number(cell.split(' ')[0]!.replaceAll(',', ''))).toBeCloseTo(Number(first.metrics['urine.day.volume']?.v), 2)
@@ -100,7 +101,9 @@ test('a stale baseline cannot disclose an explicitly modeled day-level value', a
   const id = 'urine.day.volume'
   ds.days[0]!.metrics[id] = { v: 991234, kind: 'modeled', lo: 900000, hi: 999999 }
   ds.baselines[id]![0]!.value = 991234
-  ds.days[1]!.metrics[id]!.kind = 'measured'
+  // the first later day with a volume (a combined visit leaves a day without one, F1)
+  const valued = ds.days.find((d, i) => i > 0 && typeof d.metrics[id]?.v === 'number')!
+  valued.metrics[id]!.kind = 'measured'
   await page.route('**/data/derived.json', r => r.fulfill({ json: ds }))
   await page.goto('/#/trends?m=' + id)
   const chart = page.getByRole('region', { name: 'Daily voided volume', exact: true })
@@ -111,5 +114,5 @@ test('a stale baseline cannot disclose an explicitly modeled day-level value', a
   const legend = page.getByRole('list', { name: 'Chart legend' })
   await expect(legend.locator('li').filter({ hasText: 'Daily value' }).locator('[data-kind="measured"]')).toBeVisible()
   await expect(legend.locator('li').filter({ hasText: 'Daily value' }).locator('[data-kind="derived"]')).toBeVisible()
-  await expect(chart.locator('tbody tr').nth(1)).toContainText('(measured)')
+  await expect(chart.locator('tbody tr').filter({ has: page.getByRole('cell', { name: valued.day, exact: true }) })).toContainText('(measured)')
 })

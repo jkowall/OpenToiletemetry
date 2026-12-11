@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import {
   type BufferAttribute,
   Box3,
@@ -25,10 +24,9 @@ import { cameraForScene, placeCamera } from './camera.ts'
 import { Surface } from './surface.ts'
 import { createFormedWriter } from './stool-shape.ts'
 import { visualPieces } from './visual-pieces.ts'
+import { STAGE_EXAMPLES } from './stage-examples.ts'
 
-const data = JSON.parse(
-  readFileSync(new URL('../../fixtures/demo/derived.json', import.meta.url), 'utf8')
-) as DerivedDataset
+const data = STAGE_EXAMPLES
 function setup(prefix: string) {
   const visit = data.sessions.find((session) => session.id.startsWith('SE-' + prefix))!
   const compiled = compileForDataset(visit, data)
