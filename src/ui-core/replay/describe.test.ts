@@ -33,6 +33,7 @@ import {
   scrubValueText,
   summarize,
   VOLUME_STREAM_MODELED_TEXT,
+  windowsOverlap,
 } from './describe.ts'
 
 function script(over: Partial<FlushScript>): FlushScript {
@@ -650,5 +651,58 @@ describe('a modeled stream beside a measured flow (a rejected volume, review of 
     const item = describeEvents(c, s).find((i) => i.kind === 'urine')!
     expect(item.note).toBe(MODELED_STREAM_NOTE)
     expect(item.facts.find((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toBeUndefined()
+  })
+})
+
+describe('consecutive voids whose windows touch (review of PR #2)', () => {
+  // a modeled stream (no device flow) that ends exactly where a measured void starts
+  const modeled: UrineEvent = {
+    ...urine,
+    t0: 4,
+    t1: 8,
+    voidIndex: 0,
+    volumeMl: 48,
+    curve: [
+      { t: 4, q: 0 },
+      { t: 6, q: 24 },
+      { t: 8, q: 0 },
+    ],
+    flowMeasured: false,
+    avgFlowSource: 'default',
+    peakFlowSource: 'modeled',
+    volumeMeasured: false,
+  }
+  const measured: UrineEvent = {
+    ...urine,
+    t0: 8,
+    t1: 14,
+    voidIndex: 1,
+    curve: [
+      { t: 8, q: 0 },
+      { t: 11, q: 30 },
+      { t: 14, q: 0 },
+    ],
+    avgFlowSource: 'measured',
+    peakFlowSource: 'measured',
+  }
+  const hud = [{ id: M.urineFlowAvg, label: 'Average flow (void 2)', value: '14', unit: 'mL/s', kind: 'measured' as const, t0: 8, t1: 14 }]
+
+  it("the modeled void does not take the next void's measured flow", () => {
+    const items = describeEvents(script({ events: [modeled, measured, { kind: 'flush', t: 15 }], hud }))
+    const first = items.find((i) => i.kind === 'urine')!
+    expect(first.note).toBe(MODELED_STREAM_NOTE)
+    expect(first.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
+    expect(first.facts.filter((f) => f.id === M.urineFlowAvg && f.kind === 'measured')).toEqual([])
+  })
+
+  it('windowsOverlap: touching windows do not overlap; shared time and contained instants do', () => {
+    expect(windowsOverlap(8, 14, 4, 8)).toBe(false)
+    expect(windowsOverlap(0, 4, 4, 8)).toBe(false)
+    expect(windowsOverlap(7.9, 14, 4, 8)).toBe(true)
+    expect(windowsOverlap(4, 8, 4, 8)).toBe(true)
+    expect(windowsOverlap(5, 5, 4, 8)).toBe(true)
+    expect(windowsOverlap(4, 4, 4, 8)).toBe(true)
+    expect(windowsOverlap(8, 8, 4, 8)).toBe(false)
+    expect(windowsOverlap(4, 8, 6, 6)).toBe(true)
   })
 })

@@ -660,7 +660,9 @@ describe('a modeled stream never calls a measured flow not measured (review of 2
     expect(texts).toContain(CAPTION_STREAM_MODELED_FLOW_MEASURED)
     expect(CAPTION_STREAM_MODELED_FLOW_MEASURED).toBe('Urination detected; volume not measured, stream modeled')
     expect(texts).not.toContain(CAPTION_STREAM_MODELED)
-    for (const h of script.hud) expect(`${h.label}: ${h.value}`).not.toMatch(/flow not measured|flow and timing of the stream not measured/i)
+    for (const h of script.hud) expect(`${h.label}: ${h.value}`).not.toMatch(/\bflow not measured|flow and timing of the stream not measured/i)
+    // no flow readout of this void says the measured flow is missing
+    expect(script.hud.filter((h) => /flow/i.test(h.label) && /^not measured/i.test(h.value))).toEqual([])
   })
 
   it('planVoid records the device flow it does not draw; a combined visit has none', () => {

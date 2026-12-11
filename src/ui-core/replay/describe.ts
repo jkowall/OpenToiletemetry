@@ -186,11 +186,22 @@ function classBand(table: Readonly<Record<string, Band>>, x: number): Band | nul
   return bands.find((b) => Math.abs(b.mid - x) <= tol * Math.max(1, Math.abs(x))) ?? bands.find((b) => x >= b.lo && x <= b.hi) ?? null
 }
 
+/**
+ * Whether the window [a, b] shares time with [s, e]. Windows that only touch (one ends
+ * where the other starts) do not: consecutive voids must not read each other's values.
+ * A zero-length window counts at its start instant only.
+ */
+export function windowsOverlap(a: number, b: number, s: number, e: number): boolean {
+  const end = Math.max(b, a)
+  const evEnd = Math.max(e, s)
+  return (a < evEnd || a === s) && (s < end || s === a)
+}
+
 /** A HUD value of a metric id whose window overlaps [t0, t1], as a number, or null. */
 function hudNumber(hud: readonly HudItem[] | undefined, id: string, t0: number, t1: number): number | null {
   for (const h of hud ?? []) {
     if (!h || h.id !== id || h.kind !== 'measured') continue
-    if (finite(h.t0) && finite(h.t1) && !(h.t0 <= Math.max(t1, t0 + 1) && t0 < Math.max(h.t1, h.t0 + 1))) continue
+    if (finite(h.t0) && finite(h.t1) && !windowsOverlap(h.t0, h.t1, t0, t1)) continue
     const x = typeof h.value === 'number' ? h.value : Number(String(h.value).replace(/,/g, ''))
     if (finite(x)) return x
   }
