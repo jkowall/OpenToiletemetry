@@ -46,7 +46,7 @@ Four independent reasons, each shown as text where the number would be.
 
 - **The day was not covered.** The coverage check above failed (fewer than 3 voids, a gap of more than 6 hours in the awake window, or the final day of the dataset).
 - **A void on that day has no volume.** The day's urine volume is withheld with a reason such as "1 of 8 voids have no volume". Adding up the voids that do have a volume would be a partial sum that looks like a total, so it is not shown. The lifetime volume is different: it is a subtotal of the captured volumes and says so ("1250 of 1253 voids have a volume").
-- **A session has no known duration.** The day's time on the toilet is withheld with a reason such as "n of m sessions have no known duration". A missing duration is "not measured", never 0. A single empty day outside an observed gap has 0; a day inside an observed gap has no total at all (see above).
+- **A session has no known duration.** The day's time on the toilet is withheld with a reason such as "n of m sessions have no known duration". A missing duration is "not measured", never 0. A photo or manual entry logged in the app was not timed by the device, so its duration is "not measured" and the day's time on the toilet leaves it out (the value says "1 photo or manual entry is left out"); a day whose only records are such entries has no time on the toilet. A single empty day outside an observed gap has 0; a day inside an observed gap has no total at all (see above).
 - **The day is inside an observed gap.** Every day total and count is withheld with "no sessions recorded (observed gap)".
 
 The trend line leaves a gap on such days instead of dropping to zero.

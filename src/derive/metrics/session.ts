@@ -13,6 +13,7 @@ import { cls, fromClassFact, fromNumberFact, none, num } from '../values.ts'
 import { LEVITT_DUANE_1972, ROSE_2015, YANG_2017 } from './citations.ts'
 import {
   NEEDS_DATASET_REASON,
+  NOT_TIMED_BY_DEVICE_REASON,
   defineMetric,
   isStoolSession,
   STOOL_PRESENCE_INPUTS,
@@ -133,14 +134,16 @@ export const SESSION_METRICS: readonly MetricEntry<SessionInput>[] = [
       valueType: 'number',
       trendable: true,
       description:
-        'Total visit time. Uses the device total when present (measured); otherwise end time minus start time (derived). Unknown, never 0, when neither exists.',
-      formula: '`totalSessionTimeS`, else endTime minus startTime',
-      inputs: ['bathroomHabits.totalSessionTimeS', S.habitsTotalSessionTime, 'startTime', 'endTime'],
-      guard: 'the vendor total, or an end time that parses and is not before the start time',
+        'Total visit time. Uses the device total when present (measured); otherwise end time minus start time (derived). Unknown, never 0, when neither exists. A photo or manual entry (record type APP_IMAGE or MANUAL) was not timed by the device: without a device total its duration is not measured, never 0 s, because its end time only repeats the start.',
+      formula: '`totalSessionTimeS`, else endTime minus startTime (not for a photo or manual entry)',
+      inputs: ['bathroomHabits.totalSessionTimeS', S.habitsTotalSessionTime, 'startTime', 'endTime', 'type'],
+      guard:
+        'the vendor total, or, on a record that is not a photo or manual entry, an end time that parses and is not before the start time',
     },
     (i) => {
       const total = i.facts.totalSessionS
       if (total.value !== null) return fromNumberFact(total)
+      // null with NOT_TIMED_BY_DEVICE_REASON on a photo or manual entry (normalise)
       const ts = i.facts.timestampDurationS
       return num(ts.value, ts.reason ?? 'no duration available', {
         kind: 'derived',
@@ -367,7 +370,11 @@ export const SESSION_METRICS: readonly MetricEntry<SessionInput>[] = [
     },
     (i) => {
       const total = i.facts.totalSessionS.value ?? i.facts.timestampDurationS.value
-      if (total === null) return none('session duration not present')
+      if (total === null) {
+        const ts = i.facts.timestampDurationS
+        // a photo or manual entry says why, rather than the generic reason
+        return none(ts.reason === NOT_TIMED_BY_DEVICE_REASON ? ts.reason : 'session duration not present')
+      }
       if (!(total > 0)) return none('session duration is not greater than 0')
       const active = activeTimeS(i)
       if ('reason' in active) return none(active.reason)

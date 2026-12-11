@@ -86,6 +86,7 @@
         <div>
           <dt>Latest available {#if latest}<Badge kind={latest.kind} />{/if}</dt>
           {#if latest}<dd>{trendNumber(latest.value, unit, latest.dailyMedian)} <small>{unit}</small></dd><dd class="sub">{latest.day}</dd>
+            {#if latest.src}<dd class="sub" data-testid="latest-src">{latest.src}</dd>{/if}
             {#if summary.withheld}<dd class="sub" data-testid="withheld-day">{summary.withheld.day}: {summary.withheld.reason ?? 'no value'}</dd>{/if}
           {:else}<dd class="sub">{end.reason ?? 'No daily observations.'}</dd>{/if}
         </div>

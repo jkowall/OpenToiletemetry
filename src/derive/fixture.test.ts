@@ -22,7 +22,7 @@ import type { ThroneSession } from '../contracts/throne.ts'
 import { awakeInterval } from './days.ts'
 import { baselineSeriesInfo, derive, effectiveKind, trendValueOf } from './index.ts'
 import { OBSERVED_GAP } from './metrics/day.ts'
-import { isStoolSession } from './metrics/types.ts'
+import { isPhotoOrManualEntry, isStoolSession } from './metrics/types.ts'
 import { effectiveSettings } from './settings.ts'
 import { collectNumbers, generateSessions, rng } from './testing.ts'
 import { addDays } from './time.ts'
@@ -59,8 +59,8 @@ function subtotals(d: DerivedDataset): Array<{ id: string; k: number; n: number;
   const out: Array<{ id: string; k: number; n: number; what: string; src: string }> = []
   for (const [id, mv] of Object.entries(d.lifetime)) {
     if (mv.src === undefined) continue
-    const m = /^(\d+) of (\d+) (voids have a volume|stool sessions have a toilet paper count|stool sessions have a modeled stool length)(?:; the total also includes (\d+) visits? without stool)?$/.exec(mv.src)
-    // a lifetime src is always one of the three documented subtotal texts
+    const m = /^(\d+) of (\d+) (voids have a volume|stool sessions have a toilet paper count|stool sessions have a modeled stool length|records are visits with a duration)(?:; the total also includes (\d+) visits? without stool|; (\d+) photo or manual entr(?:y is|ies are) left out)?$/.exec(mv.src)
+    // a lifetime src is always one of the four documented subtotal texts
     if (m === null) throw new Error(`${id}: unexpected src "${mv.src}"`)
     out.push({ id, k: Number(m[1]), n: Number(m[2]), what: m[3] as string, src: mv.src })
   }
@@ -85,6 +85,11 @@ function expectSubtotalsConsistent(d: DerivedDataset, label: string): number {
       k: stools.filter((x) => typeof x.metrics[M.stoolLength]!.v === 'number').length,
       n: stools.length,
     },
+    // the time on the toilet leaves out photo and manual entries without a duration
+    'records are visits with a duration': {
+      k: d.sessions.filter((x) => !(isPhotoOrManualEntry(x.type) && x.metrics[M.sessionDuration]!.v === null)).length,
+      n: d.sessions.length,
+    },
   }
   const found = subtotals(d)
   for (const s of found) {
@@ -97,6 +102,7 @@ function expectSubtotalsConsistent(d: DerivedDataset, label: string): number {
     'voids have a volume': M.lifetimeUrineVolume,
     'stool sessions have a toilet paper count': M.lifetimeTpWads,
     'stool sessions have a modeled stool length': M.lifetimeStoolLength,
+    'records are visits with a duration': M.lifetimeSeatedTime,
   }
   for (const [what, e] of Object.entries(expected)) {
     const mv = d.lifetime[ids[what] as string]!
@@ -206,7 +212,8 @@ describe('derive over fixtures/demo/sessions.json', () => {
   })
 
   it('g3r-012: every subtotal text counts one population, each member once, with k below n', () => {
-    expect(expectSubtotalsConsistent(ds, 'demo')).toBe(3)
+    // 4: volume, paper count, stool length and (11 photo or manual entries) time on the toilet
+    expect(expectSubtotalsConsistent(ds, 'demo')).toBe(4)
     // fuzzed histories: counts on visits without stool, stools without counts, voids without volumes
     let texts = 0
     let crossPopulation = 0
@@ -387,17 +394,31 @@ describe('derive over fixtures/demo/sessions.json', () => {
   })
 
   it('durations: durationS is end minus start or null, and day and lifetime totals follow the sessions', () => {
+    const untimed = (x: (typeof ds.sessions)[number]): boolean => x.type === 'APP_IMAGE' || x.type === 'MANUAL'
     for (const sess of ds.sessions) {
+      if (untimed(sess)) {
+        // a photo or manual entry (endTime equals startTime, F9) has no duration, never 0 s
+        expect(sess.durationS, sess.id).toBeNull()
+        expect(sess.metrics[M.sessionDuration], sess.id).toEqual({
+          v: null,
+          reason: 'not timed by the device (photo or manual entry)',
+        })
+        continue
+      }
       if (sess.durationS === null) continue
       expect(sess.durationS, sess.id).toBeGreaterThanOrEqual(0)
       expect(sess.durationS, sess.id).toBe((Date.parse(sess.end) - Date.parse(sess.start)) / 1000)
     }
+    expect(ds.sessions.filter(untimed)).toHaveLength(11)
     const byDay = new Map<string, typeof ds.sessions>()
     for (const sess of ds.sessions) byDay.set(sess.localDay, [...(byDay.get(sess.localDay) ?? []), sess])
     let lifetimeS = 0
+    let daysWithEntries = 0
     for (const day of ds.days) {
       const list = byDay.get(day.day) ?? []
-      const durations = list.map((x) => x.metrics[M.sessionDuration]!.v)
+      // photo and manual entries are left out of the day total, not read as unknown
+      const visits = list.filter((x) => !untimed(x))
+      const durations = visits.map((x) => x.metrics[M.sessionDuration]!.v)
       const total = day.metrics[M.daySeatedTime]!
       if (day.inGap) {
         expect(list, day.day).toEqual([])
@@ -407,12 +428,46 @@ describe('derive over fixtures/demo/sessions.json', () => {
       } else {
         const sum = (durations as number[]).reduce((a, b) => a + b, 0)
         expect(total.v, day.day).toBe(sum)
+        const left = list.length - visits.length
+        if (left > 0) {
+          daysWithEntries++
+          expect(total.src, day.day).toBe(`${visits.length} of ${list.length} records are visits with a duration; 1 photo or manual entry is left out`)
+        } else {
+          expect(total.src, day.day).toBeUndefined()
+        }
         lifetimeS += sum
       }
     }
-    // the demo has no unknown duration, so the lifetime total exists and matches the days
-    expect(ds.sessions.every((x) => x.metrics[M.sessionDuration]!.v !== null)).toBe(true)
+    // each of the 11 entries is alone on its day among device visits
+    expect(daysWithEntries).toBe(11)
+    // the demo has no unknown duration among its visits, so the lifetime total exists and
+    // matches the days
+    expect(ds.sessions.every((x) => untimed(x) || x.metrics[M.sessionDuration]!.v !== null)).toBe(true)
     expect(ds.lifetime[M.lifetimeSeatedTime]!.v as number).toBeCloseTo(lifetimeS / 3600, 9)
+  })
+
+  it('2026-06-20: the day total is the 10 device visits; the photo entry adds nothing and is named', () => {
+    // by hand from sessions.json: the 10 device visits of that local day (America/New_York,
+    // EDT) last 97, 326, 77, 100, 109, 16, 58, 74, 68 and 55 s (one carries the vendor total
+    // 326 s, equal to its end minus start): 97 + 326 + 77 + 100 + 109 + 16 + 58 + 74 + 68 +
+    // 55 = 980 s. The photo entry at 21:33:30Z has endTime equal to startTime and adds
+    // nothing; before the 2026-12-11 change it added a derived 0 s.
+    const dayRaw = raw.filter((r) => {
+      const local = new Date(Date.parse(r.startTime) - 4 * 3_600_000).toISOString().slice(0, 10) // EDT, UTC-4
+      return local === '2026-06-20'
+    })
+    expect(dayRaw).toHaveLength(11)
+    const photo = dayRaw.filter((r) => r.type === 'APP_IMAGE')
+    expect(photo).toHaveLength(1)
+    expect(photo[0]!.endTime).toBe(photo[0]!.startTime)
+    const device = dayRaw.filter((r) => r.type === 'THRONE_DEVICE')
+    const seconds = device.reduce((a, r) => a + (r.bathroomHabits?.totalSessionTimeS ?? (Date.parse(r.endTime) - Date.parse(r.startTime)) / 1000), 0)
+    expect(device.map((r) => (Date.parse(r.endTime) - Date.parse(r.startTime)) / 1000)).toEqual([97, 326, 77, 100, 109, 16, 58, 74, 68, 55])
+    expect(seconds).toBe(980)
+    expect(ds.days.find((d) => d.day === '2026-06-20')!.metrics[M.daySeatedTime]).toEqual({
+      v: 980,
+      src: '10 of 11 records are visits with a duration; 1 photo or manual entry is left out',
+    })
   })
 
   it('a null durationS propagates to the day total and to the lifetime total', () => {
@@ -435,9 +490,10 @@ describe('derive over fixtures/demo/sessions.json', () => {
       v: null,
       reason: `1 of ${day.sessionCount} sessions have no known duration`,
     })
+    // the 11 photo and manual entries are left out of the population, and named
     expect(out.lifetime[M.lifetimeSeatedTime]).toEqual({
       v: null,
-      reason: `1 of ${out.sessions.length} sessions have no known duration`,
+      reason: `1 of ${out.sessions.length - 11} sessions have no known duration; 11 photo or manual entries left out (not timed by the device)`,
     })
     // every other day keeps the total it had
     for (const d of out.days) {
@@ -824,21 +880,29 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
     // entries): the total is a labelled subtotal
     expect(ds.lifetime[M.lifetimeTpWads]!.src).toBe('117 of 183 stool sessions have a toilet paper count')
 
-    // duration: the vendor total when present, else end minus start
+    // duration: the vendor total when present, else end minus start; photo and manual
+    // records without a vendor total are left out (not timed by the device)
+    const untimed = raw.filter((r) => (r.type === 'APP_IMAGE' || r.type === 'MANUAL') && r.bathroomHabits?.totalSessionTimeS == null && rowsOf(r, 'bathroom-habits.total-session-time-s').length === 0)
+    expect(untimed).toHaveLength(11)
     const secondsOf = (r: ThroneSession): number => {
       const field = r.bathroomHabits?.totalSessionTimeS
       if (field !== undefined && field !== null) return field
       const row = rowsOf(r, 'bathroom-habits.total-session-time-s')[0]
       return row === undefined ? (Date.parse(r.endTime) - Date.parse(r.startTime)) / 1000 : Number(row.v)
     }
-    const seconds = raw.reduce((a, r) => a + secondsOf(r), 0)
+    const seconds = raw.filter((r) => !untimed.includes(r)).reduce((a, r) => a + secondsOf(r), 0)
     expect(seconds / 3600).toBeCloseTo(41.9575, 9)
     expect(ds.lifetime[M.lifetimeSeatedTime]!.v as number).toBeCloseTo(seconds / 3600, 9)
     // the demo durations are whole seconds (endTime keeps the start's fraction): 151047 s
-    // exactly, and the lifetime hours are that integer divided by 3600 once. Photo and
-    // manual records have no device timing (endTime equals startTime, F9), so they add 0 s
+    // exactly over the 1405 visits, and the lifetime hours are that integer divided by 3600
+    // once. The 11 photo and manual records have no device timing (endTime equals
+    // startTime, F9): they are left out, not added as 0 s, so the sum is unchanged and the
+    // value names them
     expect(seconds).toBe(151047)
-    expect(ds.lifetime[M.lifetimeSeatedTime]!.v).toBe(151047 / 3600)
+    expect(ds.lifetime[M.lifetimeSeatedTime]).toEqual({
+      v: 151047 / 3600,
+      src: '1405 of 1416 records are visits with a duration; 11 photo or manual entries are left out',
+    })
 
     // stool length: mass (lo, mid, hi) by volume class, diameter by class, density by buoyancy
     const mass: Record<string, [number, number, number]> = { small: [20, 50, 80], medium: [80, 120, 180], large: [180, 250, 400] }

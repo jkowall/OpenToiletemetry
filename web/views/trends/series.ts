@@ -15,6 +15,8 @@ export interface DailyPoint extends TrendPoint {
   baselineReason: string | null
   windowDays: number | null
   lateUpdates: number | null
+  /** The day total's own `src` note (e.g. photo or manual entries left out), shown with the value. */
+  src?: string | null
 }
 
 /** Cached medians normally come straight from derive. Recheck days containing
@@ -103,6 +105,7 @@ export function dailyPoints(ds: DerivedDataset, def: MetricDef): DailyPoint[] {
       mad: hasBaseline && !ordinal ? p?.mad ?? null : null,
       lo: ordinal ? occupied.at(0) ?? null : hasBand ? p?.lo ?? null : null,
       hi: ordinal ? occupied.at(-1) ?? null : hasBand ? p?.hi ?? null : null,
+      src: dayValue && value !== null && typeof own?.src === 'string' && own.src ? own.src : null,
       n: p?.n ?? 0, counts, windowDays: !stale && cached ? p?.n ?? null : null, baselineReason, lateUpdates: epochs.get(d.day) ?? null,
     })
     if (cached && p && value !== p.value) lastChanged = +date
@@ -127,7 +130,9 @@ export function trendNumber(value: number | null, unit: string, median: boolean)
 
 export function dayReading(p: DailyPoint, unit: string): string {
   if (p.value === null) return p.reason ?? 'No daily observation is available.'
-  return [trendNumber(p.value, unit, p.dailyMedian), unit, '(' + p.kind + ')'].filter(Boolean).join(' ')
+  const reading = [trendNumber(p.value, unit, p.dailyMedian), unit, '(' + p.kind + ')'].filter(Boolean).join(' ')
+  // A labelled day total says what it covers next to the number (contract, round two).
+  return p.src ? reading + '; ' + p.src : reading
 }
 
 export function rangeText(p: DailyPoint, ordinal: boolean): string {
