@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { DerivedSession } from '../contracts/derived.ts'
 import { REGISTRY } from '../derive/index.ts'
-import { BRISTOL_DAY_COUNT_NAME, buildOtlpRequests, otlpMetricName, toUnixNano } from './index.ts'
+import { KNOWN_SESSION_TYPES, knownSessionType } from '../contracts/throne.ts'
+import { sessionTypeOf } from '../mcp/tools.ts'
+import { sessionSource } from '../script/hud.ts'
+import { BRISTOL_DAY_COUNT_NAME, buildOtlpRequests, otlpMetricName, sessionTypeAttr, toUnixNano } from './index.ts'
 import type { OtlpExportMetricsServiceRequest, OtlpMetric } from './types.ts'
 import { SESSION_IDS, makeDataset } from './test-fixture.ts'
 
@@ -139,6 +142,21 @@ describe('timestamps and attributes', () => {
     expect([...keys].sort()).toEqual([
       'otm.provenance', 'otm.session.type', 'otm.stool.bristol', 'otm.void.index',
     ])
+  })
+
+  it('classifies a session type exactly as the replay and MCP do (one shared normaliser)', () => {
+    const cases: unknown[] = [...KNOWN_SESSION_TYPES, 'throne_device', ' THRONE_DEVICE ', 'app_image', 'Manual', 'SOMETHING_NEW', '', 'other', undefined, 42]
+    for (const t of cases) {
+      const known = knownSessionType(t)
+      const otlp = sessionTypeAttr(t)
+      expect(otlp, String(t)).toBe(known ?? 'other')
+      expect(sessionTypeOf(t), String(t)).toBe(otlp)
+      // the replay draws a device visit exactly when the export says THRONE_DEVICE
+      expect(sessionSource(t) === 'device', String(t)).toBe(otlp === 'THRONE_DEVICE')
+      expect(sessionSource(t) === 'unrecognised', String(t)).toBe(otlp === 'other')
+    }
+    // a padded or lower-case device type is exported in its wire spelling, never as other
+    expect(sessionTypeAttr(' throne_device ')).toBe('THRONE_DEVICE')
   })
 
   it('reports an unknown or free-text session type as other', () => {

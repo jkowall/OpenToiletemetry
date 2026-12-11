@@ -379,7 +379,6 @@ export const compile: CompileFn = (session, ctx) => {
       model: stoolModel,
       events: stoolEvents,
       timingMeasured: stoolTiming.measured,
-      papersDrawn: papers,
     }
   }
 
@@ -427,6 +426,7 @@ export const compile: CompileFn = (session, ctx) => {
       clockHeld: map.clockHeld,
       clockUnknown: recordedS === null,
       voidsReported: reportedVoids.length,
+      papersDrawn: papers,
     }),
     disclaimer: DISCLAIMER,
     demo: ctx.demo,

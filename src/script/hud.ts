@@ -24,7 +24,7 @@ import type {
 } from '../contracts/derived.ts'
 import type { HudItem, StoolEvent, UrineEvent } from '../contracts/script.ts'
 import { M } from '../contracts/metric-ids.ts'
-import { KNOWN_SESSION_TYPES } from '../contracts/throne.ts'
+import { knownSessionType } from '../contracts/throne.ts'
 import {
   DEFAULT_BRISTOL,
   EXTRUSION_SPEED_CM_S,
@@ -81,15 +81,15 @@ export const HUD_LOCAL = {
 /**
  * Where a session record came from, by DerivedSession.type: the device itself, a photo
  * logged in the app (APP_IMAGE: a Bristol type and a gut score, no device timing), a
- * manual entry, or a type this version does not recognise. Compared in upper case
- * against the documented wire values (KNOWN_SESSION_TYPES); the probe's report uses its
+ * manual entry, or a type this version does not recognise. Matched by knownSessionType
+ * (trimmed, upper case), as the OTLP and MCP exports match it; the probe's report uses its
  * own lower-case tokens, which never reach a session.
  */
 export type SessionSource = 'device' | 'photo' | 'manual' | 'unrecognised'
 
 export function sessionSource(type: unknown): SessionSource {
-  const t = typeof type === 'string' ? type.trim().toUpperCase() : ''
-  if (!(KNOWN_SESSION_TYPES as readonly string[]).includes(t)) return 'unrecognised'
+  const t = knownSessionType(type)
+  if (t === null) return 'unrecognised'
   return t === 'THRONE_DEVICE' ? 'device' : t === 'APP_IMAGE' ? 'photo' : 'manual'
 }
 
@@ -216,8 +216,6 @@ export interface HudStool {
   /** in evacuation order; never empty */
   events: StoolEvent[]
   timingMeasured: boolean
-  /** paper events actually in the script; omitted means the reported count */
-  papersDrawn?: number
 }
 
 export interface HudInput {
@@ -237,6 +235,11 @@ export interface HudInput {
   clockUnknown?: boolean
   /** voids the session reported; more than input.voids.length means the count was capped */
   voidsReported?: number
+  /**
+   * paper events actually in the script; omitted means the reported count. Paper is drawn
+   * whether or not the session counts as a stool, so its readouts are too (H1).
+   */
+  papersDrawn?: number
 }
 
 /**
@@ -308,6 +311,9 @@ export function buildHud(input: HudInput): HudItem[] {
     addVoidItems(v, input.bodyMassKg, labelSuffix, metric, local)
   })
   if (input.stool !== null) addStoolItems(input, input.stool, metric, local)
+  // The paper count and its cap are shown whenever paper is drawn, also on a visit that
+  // does not count as a stool (a timing-only record with paper uses).
+  if (input.stool !== null || (input.papersDrawn !== undefined && input.papersDrawn > 0)) addPaperItems(input, metric, local)
   return items
 }
 
@@ -628,13 +634,19 @@ function addStoolItems(
 
   const wrapUpS = measuredWrapUpS({ metrics, stool: record })
   if (wrapUpS !== null) metric(M.stoolWrapUpTime, formatNumber(wrapUpS), { window: wrapUp })
-  const wads = numberOf(metrics[M.stoolTpWads]) ?? record.tpWads
+}
+
+/** The measured paper count over the wrap-up, and the drawn count when the replay capped it. */
+function addPaperItems(input: HudInput, metric: MetricItemFn, local: LocalItemFn): void {
+  const metrics: Record<string, MetricValue | undefined> = input.session.metrics ?? {}
+  const wrapUp: Window = [input.wrapStartS, input.flushS]
+  const wads = numberOf(metrics[M.stoolTpWads]) ?? input.session.stool?.tpWads ?? null
   if (nonNegative(wads)) metric(M.stoolTpWads, formatNumber(wads), { window: wrapUp })
-  if (stool.papersDrawn !== undefined && nonNegative(wads) && Math.floor(wads) > stool.papersDrawn) {
+  if (input.papersDrawn !== undefined && nonNegative(wads) && Math.floor(wads) > input.papersDrawn) {
     local(
       HUD_LOCAL.stoolPaperDrawn,
       'Paper uses drawn',
-      `${stool.papersDrawn} (count capped for the replay)`,
+      `${input.papersDrawn} (count capped for the replay)`,
       wrapUp,
     )
   }

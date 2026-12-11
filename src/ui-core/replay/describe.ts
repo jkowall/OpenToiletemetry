@@ -453,10 +453,11 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   const peakReason = peakMeasured
     ? 'one reconstructed curve; only its shape is assumed, its peak follows the measured peak flow'
     : `one reconstructed curve with the default shape (peak = average / ${DEFAULT_SHAPE_FACTOR})`
-  // F2: the device sent an average without a peak; the peak is the default shape's
+  // F2: the device sent an average without a peak; the peak is the default shape's. It
+  // carries the urine.flow.max id, so the HUD row with that id is not attached again.
   const peakFacts: ReplayFact[] =
     avgMeasured && ev.peakFlowSource === 'modeled'
-      ? [{ label: 'Peak flow', value: `${NOT_MEASURED_TEXT} (default shape)`, kind: 'derived', unavailable: true }]
+      ? [{ label: 'Peak flow', value: `${NOT_MEASURED_TEXT} (default shape)`, kind: 'derived', unavailable: true, id: M.urineFlowMax }]
       : []
   const cappedDrawn: ReplayFact = {
     label: 'Flow time drawn (capped for the replay)',
@@ -855,8 +856,10 @@ export function describeEvents(
     }
   })
   return items.map((item) => {
-    const extra = attached.get(item.index)
-    return extra ? { ...item, facts: [...item.facts, ...extra] } : item
+    // a HUD readout whose id the event's own facts already state is not listed twice
+    const own = new Set(item.facts.map((f) => f.id).filter((id): id is string => typeof id === 'string'))
+    const extra = (attached.get(item.index) ?? []).filter((f) => f.id === undefined || !own.has(f.id))
+    return extra.length > 0 ? { ...item, facts: [...item.facts, ...extra] } : item
   })
 }
 

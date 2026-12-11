@@ -20,6 +20,17 @@ export type ThroneSessionType = 'THRONE_DEVICE' | 'APP_IMAGE' | 'MANUAL'
  */
 export const KNOWN_SESSION_TYPES: readonly ThroneSessionType[] = ['THRONE_DEVICE', 'APP_IMAGE', 'MANUAL']
 
+/**
+ * The documented session type a raw value names, compared after trimming and upper-casing,
+ * else null. The one classifier every consumer (replay HUD, OTLP, MCP) uses, so a padded or
+ * lower-case value is never a device visit in one place and 'other' in another.
+ */
+export function knownSessionType(type: unknown): ThroneSessionType | null {
+  if (typeof type !== 'string') return null
+  const t = type.trim().toUpperCase()
+  return (KNOWN_SESSION_TYPES as readonly string[]).includes(t) ? (t as ThroneSessionType) : null
+}
+
 export interface ThroneMe {
   id: string
   firstName?: string

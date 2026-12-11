@@ -37,7 +37,7 @@ import {
 } from '../derive/real-shape.ts'
 import { UTC_SETTINGS } from '../derive/testing.ts'
 import { compile, resolvePosture } from './compile.ts'
-import { CAPTION_VOLUME_NOT_MEASURED, SOURCE_CAPTION } from './constants.ts'
+import { CAPTION_VOLUME_NOT_MEASURED, MAX_PAPER_EVENTS, SOURCE_CAPTION } from './constants.ts'
 import { FIXTURE_SCRIPTS } from './fixtures.ts'
 import { HUD_LOCAL, SESSION_SOURCE_TEXT, STOOL_LENGTH_ALL_EVACUATIONS_LABEL, sessionSource } from './hud.ts'
 import { TEST_START, makeContext, makeSession, makeStool, makeVoid } from './testing.ts'
@@ -93,6 +93,33 @@ describe('H1: zero activity rows draw no phantom stool and no phantom void', () 
     const script = compile(s, ctx)
     expect(kinds(script)).not.toContain('stool')
     expect(script.posture).toBe('standing')
+  })
+
+  it('a timing-only record with paper uses draws its paper and shows the paper count (and its cap) in the HUD', () => {
+    const timingOnly = (tpWads: number) =>
+      makeSession({
+        hasStool: false,
+        voids: [makeVoid()],
+        stool: makeStool({ bristol: null, buoyancy: null, diameter: null, volume: null, tpWads, activeS: 4 }),
+      })
+    expect(isStoolSession(timingOnly(12))).toBe(false)
+    const script = compile(timingOnly(12), makeContext())
+    expect(kinds(script)).not.toContain('stool')
+    expect(script.posture).toBe('standing')
+    expect(kinds(script).filter((k) => k === 'paper')).toHaveLength(12)
+    expect(hud(script, M.stoolTpWads)).toEqual([expect.objectContaining({ value: '12', kind: 'measured' })])
+    expect(hud(script, HUD_LOCAL.stoolPaperDrawn)).toEqual([])
+    // only the paper count: no other stool readout on a visit that is not a stool
+    expect(script.hud.filter((h) => h.id.startsWith('stool.') && h.id !== M.stoolTpWads)).toEqual([])
+    expect(validateScript(script)).toEqual([])
+    // above the drawing cap the HUD also says how many were drawn
+    const many = compile(timingOnly(MAX_PAPER_EVENTS + 20), makeContext())
+    expect(kinds(many).filter((k) => k === 'paper')).toHaveLength(MAX_PAPER_EVENTS)
+    expect(hud(many, M.stoolTpWads)).toEqual([expect.objectContaining({ value: String(MAX_PAPER_EVENTS + 20), kind: 'measured' })])
+    expect(hud(many, HUD_LOCAL.stoolPaperDrawn)).toEqual([
+      expect.objectContaining({ value: `${MAX_PAPER_EVENTS} (count capped for the replay)`, kind: 'modeled' }),
+    ])
+    expect(validateScript(many)).toEqual([])
   })
 
   it('a visit with neither activity draws only captions and the flush, seated by the fallback', () => {

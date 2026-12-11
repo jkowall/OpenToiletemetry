@@ -1,5 +1,6 @@
 import type { DerivedSession, MetricDef, MetricValue, StoolRecord, VoidRecord } from '../../../src/contracts/derived.ts'
 import { M } from '../../../src/contracts/metric-ids.ts'
+import { knownSessionType } from '../../../src/contracts/throne.ts'
 import { knownRealDurationOf } from '../../../src/script/index.ts'
 import { effectiveKind, fmtDay, fmtHour, fmtLocalStamp, fmtSessionDuration, localClock, parseDay } from '#source/ui-core/lib/format.ts'
 import { isStoolSession, rawRowsForMetric, voidHour } from '#source/ui-core/lib/shape.ts'
@@ -8,11 +9,12 @@ import { NO_FLOW_WITH_STOOL } from '../../lib/coverage.ts'
 /**
  * Where the record came from, named for every session the device did not record (H6). The
  * Throne API documents THRONE_DEVICE, APP_IMAGE (a photo logged in the app: Bristol type and
- * gut score, no device timing) and MANUAL. Anything else, including a missing type, is an
- * unrecognised record type; the raw string is never echoed into the header.
+ * gut score, no device timing) and MANUAL, matched by knownSessionType as the replay, OTLP and
+ * MCP match them. Anything else, including a missing type, is an unrecognised record type; the
+ * raw string is never echoed into the header.
  */
 export function sessionSourceLabel(type: unknown): string | null {
-  const t = typeof type === 'string' ? type.trim().toUpperCase() : ''
+  const t = knownSessionType(type)
   if (t === 'THRONE_DEVICE') return null
   if (t === 'APP_IMAGE') return 'photo entry'
   if (t === 'MANUAL') return 'manual entry'
