@@ -35,3 +35,18 @@ regexes = ['''^thr_pat_(?:live_)?(\[REDACTED\]|\[A-Za-z|\[\^|\(\?|\$\{|\.\.\.|/\
 # (scripts/check-fixtures.ts and its test) are covered by the two match allowlists above, and the
 # guard assembles every other prefix at run time, so the Throne rule and the default detectors
 # (generic keys, private keys and the rest) stay active in every file.
+
+# The default generic-api-key detector reports assignments such as `TEST_TOKEN = '...'`; its match is
+# the whole assignment, so the match-anchored allowlists above do not see the value. These target the
+# extracted secret instead, for that rule only: synthetic thr_pat_test_ tokens, and two exact
+# synthetic literals in tests (a fake session id in src/skins/shared/skins.test.ts and an opaque
+# settings value in src/sync/config.test.ts). Exact and anchored, so nothing else can hide here.
+[[allowlists]]
+description = "Synthetic test values reported by the generic key detector"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = [
+  '''^thr_pat_test_[^\s"'`]*$''',
+  '''^SE-qz7w9x4v2k$''',
+  '''^KeychainOpaque42$''',
+]
