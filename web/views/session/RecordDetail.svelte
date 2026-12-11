@@ -3,7 +3,7 @@
   import { M } from '../../../src/contracts/metric-ids.ts'
   import Panel from '../../design/Panel.svelte'
   import Value from '../../design/Value.svelte'
-  import { bristolSourceText, NO_STOOL_OBSERVATION, observation, recordedStool, recordedVoid, scores, stoolFields, stoolObservation, voidFields, voidFlowNote, voidStamp } from './records.ts'
+  import { bristolSourceText, NO_STOOL_OBSERVATION, observation, recordedStool, recordedVoid, scores, stoolFields, stoolObservation, userEntries, voidFields, voidFlowNote, voidStamp } from './records.ts'
 
   let { session, defs, timezone, demo = false }: { session: DerivedSession; defs: Map<string, MetricDef>; timezone: string; demo?: boolean } = $props()
   // Release C3: name who supplied the Bristol type; a user entry is never a device reading.
@@ -12,6 +12,7 @@
   // H1: only a stool session under the shared rule has a stool observation; a record that
   // holds only zero or timing rows is not shown as one.
   const stool = $derived(stoolObservation(session))
+  const entries = $derived(userEntries(session))
 </script>
 
 <section aria-labelledby="scores-title">
@@ -69,12 +70,12 @@
         <div><dt>{field.label}</dt><dd><Value def={defs.get(field.id)} value={recordedStool(session, st, field)} kind="measured" unit={field.unit} /></dd></div>
       {/each}
     </dl>
-    {#if st.userFeatures.length || st.userSymptoms.length}
-      <h3 class="entries">Your entries</h3>
-      <ul>{#each [...st.userFeatures, ...st.userSymptoms] as entry}<li>{entry}</li>{/each}</ul>
-    {/if}
   {:else}
     <p class="note">{NO_STOOL_OBSERVATION}</p>
+  {/if}
+  {#if entries.length}
+    <h3 class="entries">Your entries</h3>
+    <ul>{#each entries as entry}<li>{entry}</li>{/each}</ul>
   {/if}
 </Panel>
 

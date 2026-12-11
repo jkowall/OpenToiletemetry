@@ -10,7 +10,7 @@ import { UTC_SETTINGS } from '../../../src/derive/testing.ts'
 import { NO_FLOW_WITH_STOOL } from '../../lib/coverage.ts'
 import {
   latestReadouts, NO_STOOL_OBSERVATION, observation, sessionDuration, sessionSourceLabel, sessionStamp, sessionType,
-  stoolLengthLabel, stoolObservation, voidFlowNote,
+  stoolLengthLabel, stoolObservation, userEntries, voidFlowNote,
 } from './records.ts'
 
 describe('session readouts', () => {
@@ -125,6 +125,17 @@ describe('real-shape sessions in the session views (H1, H3, H6, H8)', () => {
     // the osmolality estimate the combined visit does carry is shown
     expect(readouts.find(r => r.id === M.urineOsmolality)?.value?.v).toBe(610)
     expect(sessionType(s)).toBe('Combined session')
+  })
+
+  it('shows the user own entries on a visit that is not a stool session', () => {
+    const pee = byId('pee')
+    const s = {
+      ...pee,
+      stool: { ...(pee.stool ?? {}), bristol: null, volume: null, diameter: null, buoyancy: null, userFeatures: ['synthetic feature'], userSymptoms: ['synthetic note', ' '] } as NonNullable<typeof pee.stool>,
+    }
+    expect(stoolObservation(s)).toBeNull()
+    expect(userEntries(s)).toEqual(['synthetic feature', 'synthetic note'])
+    expect(userEntries({ stool: null })).toEqual([])
   })
 
   it('H8: a combined void says the device does not report flow or volume, instead of looking broken', () => {

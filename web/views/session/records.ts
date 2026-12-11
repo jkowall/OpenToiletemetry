@@ -123,6 +123,18 @@ export const NO_STOOL_OBSERVATION = 'No stool observation recorded in this sessi
  * (isStoolSession) has one: a StoolRecord that holds only timing or zero rows is not a
  * stool observation and is never shown in the Stool record panel (H1).
  */
+/**
+ * The user's own entries (features and symptoms) on the session's record, shown whether or
+ * not the session counts as a stool: an entry made on a pee-only visit is still the user's
+ * data and is never hidden by the stool gate.
+ */
+export function userEntries(s: Pick<DerivedSession, 'stool'>): string[] {
+  const st = s.stool
+  if (!st) return []
+  const list = (x: unknown): string[] => (Array.isArray(x) ? x.filter((e): e is string => typeof e === 'string' && e.trim() !== '') : [])
+  return [...list(st.userFeatures), ...list(st.userSymptoms)]
+}
+
 export function stoolObservation(s: DerivedSession): StoolRecord | null {
   return s.stool && isStoolSession(s) ? s.stool : null
 }
