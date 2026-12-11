@@ -4,7 +4,8 @@
  * sessions and for hostile ones (absurd volumes, counts and durations).
  *
  * Wall-clock time depends on the machine, so the time assertion uses a generous
- * ceiling (BUDGET_MS, 5 s) that only a regression or a badly overloaded runner reaches.
+ * ceiling (BUDGET_MS, 5 s locally, 15 s on CI) that only a regression or a badly overloaded
+ * runner reaches.
  * What actually bounds the cost is asserted machine-independently: the number of solver
  * steps (ticks) per script, the peak number of fluid particles and the peak number of
  * stool segments alive in any one state.
@@ -24,8 +25,14 @@ import { MAX_PARTICLES } from './particles.ts'
 import { MAX_PELLETS, SEGMENT_BUDGET } from './stool.ts'
 
 const ctx = makeContext()
-/** Wall-clock ceiling per script; measured worst is under 1 s, so this only catches regressions. */
-const BUDGET_MS = 5000
+/**
+ * Wall-clock ceiling per script. Measured worst on a developer machine is about 1.4 s, so 5 s
+ * only catches regressions. On shared CI runners the engine suite runs its files in parallel
+ * workers, and the same script measured 2.8 to 7.7 s there with identical code; CI gets a 15 s
+ * ceiling, which still catches a regression of 10x. The machine-independent bounds below
+ * (ticks, particles, segments) are the real cost guard and are the same everywhere.
+ */
+const BUDGET_MS = process.env.CI ? 15_000 : 5_000
 /**
  * Machine-independent: no replay is longer than 30 minutes of sim time. The worst case
  * is a session at the void cap: MAX_VOIDS_DRAWN voids of MAX_VOID_DRAWN_S each (24 min),
