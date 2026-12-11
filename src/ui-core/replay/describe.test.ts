@@ -34,6 +34,7 @@ import {
   summarize,
   VOLUME_STREAM_MODELED_TEXT,
   windowsOverlap,
+  hudOwnerKinds,
 } from './describe.ts'
 
 function script(over: Partial<FlushScript>): FlushScript {
@@ -285,9 +286,10 @@ describe('HUD items the list has no wording for', () => {
   })
 
   it('a modeled HUD count with only a note in parentheses still says it has no band (release C7)', () => {
-    const rows = [{ id: 'hud.stool.pieces', label: 'Long stool', value: 'drawn in 4 pieces (modeled length is over 20 cm)', unit: '', kind: 'modeled' as const, t0: 4, t1: 14 }]
-    const [u] = describeEvents(script({ events: [urine], hud: rows }))
-    const f = u!.facts.find((x) => x.label === 'Long stool')!
+    // a stool readout is listed under the stool it describes
+    const rows = [{ id: 'hud.stool.pieces', label: 'Long stool', value: 'drawn in 4 pieces (modeled length is over 20 cm)', unit: '', kind: 'modeled' as const, t0: 5, t1: 9 }]
+    const [st] = describeEvents(script({ events: [stool], hud: rows }))
+    const f = st!.facts.find((x) => x.label === 'Long stool')!
     expect(f.value).toMatch(/\d\s+to\s+-?\d|no band available/)
     expect(f.kind).toBe('modeled')
   })
@@ -676,6 +678,35 @@ describe('an inconsistent device flow beside a missing volume (review of PR #2)'
     expect(item.note).toBe(MODELED_STREAM_NOTE)
     expect(item.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
     expect(item.facts.filter((f) => f.id === M.urineFlowAvg && f.kind === 'measured')).toEqual([])
+  })
+})
+
+describe('readouts stay with the event they describe on a combined visit (review of PR #2)', () => {
+  const ds = derive([realCombined({ id: 'overlap', startMs: Date.parse('2026-12-01T07:00:00.000Z') })], UTC_SETTINGS, {
+    generatedAt: '2026-12-09T12:00:00Z',
+    demo: true,
+  })
+  const session = ds.sessions[0]!
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+
+  it('a stool readout whose window overlaps the modeled stream is listed under the stool', () => {
+    // the precondition: time to first spans the modeled stream and the first stool
+    const ttf = compiled.hud.find((h) => h.id === M.stoolTimeToFirst)!
+    const stream = compiled.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    expect(ttf.t0!).toBeLessThan(stream.t1)
+    const items = describeEvents(compiled, session)
+    const urination = items.find((i) => i.kind === 'urine')!
+    const firstStool = items.find((i) => i.kind === 'stool')!
+    expect(urination.facts.filter((f) => typeof f.id === 'string' && f.id.startsWith('stool.'))).toEqual([])
+    expect(firstStool.facts.some((f) => f.id === M.stoolTimeToFirst)).toBe(true)
+  })
+
+  it('hudOwnerKinds maps urine and stool readouts to their own events', () => {
+    expect(hudOwnerKinds(M.urineFlowAvg)).toEqual(['urine'])
+    expect(hudOwnerKinds('hud.urine.flow_curve')).toEqual(['urine'])
+    expect(hudOwnerKinds(M.stoolTimeToFirst)).toEqual(['stool', 'paper'])
+    expect(hudOwnerKinds('hud.stool.pieces')).toEqual(['stool', 'paper'])
+    expect(hudOwnerKinds('hud.session.clock')).toBeNull()
   })
 })
 

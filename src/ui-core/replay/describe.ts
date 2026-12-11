@@ -797,13 +797,27 @@ export function describeReadouts(script: Pick<FlushScript, 'events' | 'hud'>): R
     .map(hudFact)
 }
 
-/** The first physical event whose span overlaps the HUD item's window, or -1. */
+/**
+ * The event kinds a HUD item may be listed under, by its id: urine readouts under a
+ * urination, stool readouts under a stool or the toilet paper of its wrap-up; anything else
+ * under any physical event. A modeled stream on a combined visit overlaps the stool's
+ * windows, so time overlap alone would put stool readouts under the urination.
+ */
+export function hudOwnerKinds(id: string): readonly ScriptEvent['kind'][] | null {
+  if (id.startsWith('urine.') || id.startsWith('hud.urine.')) return ['urine']
+  if (id.startsWith('stool.') || id.startsWith('hud.stool.')) return ['stool', 'paper']
+  return null
+}
+
+/** The first physical event of an owning kind whose span overlaps the HUD item's window, or -1. */
 function hostEventIndex(events: readonly ScriptEvent[], h: HudItem): number {
   if (!finite(h.t0) || !finite(h.t1)) return -1
   const a = h.t0
   const b = Math.max(h.t1, a)
+  const owners = hudOwnerKinds(h.id)
   return events.findIndex((ev) => {
     if (ev.kind === 'caption') return false
+    if (owners !== null && !owners.includes(ev.kind)) return false
     const s = startOf(ev)
     const e = Math.max(endOf(ev), s + 1)
     return s <= b && a < e
