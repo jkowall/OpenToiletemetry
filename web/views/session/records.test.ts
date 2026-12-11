@@ -143,6 +143,15 @@ describe('real-shape sessions in the session views (H1, H3, H6, H8)', () => {
     expect(voidFlowNote(s, s.voids[0]!)).toBe(NO_FLOW_WITH_STOOL)
   })
 
+  it('H8: a supplied but rejected reading in a stool session is not called a device omission', () => {
+    const s = byId('combined')
+    const v = s.voids[0]!
+    const rejected = { ...v, metrics: { ...v.metrics, [M.urineVolume]: { v: null, reason: 'urine.volume value is negative' } } }
+    expect(voidFlowNote(s, rejected)).toBe('The record has no usable pair of average and peak flow measurements.')
+    // absent rows (derive's "not present" reasons) keep the device-omission note
+    expect(voidFlowNote(s, v)).toBe(NO_FLOW_WITH_STOOL)
+  })
+
   it('H3: an average without a peak is shown as Average flow, measured', () => {
     const s = byId('pee-avg-only')
     const v = s.voids[0]!

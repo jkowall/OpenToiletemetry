@@ -13,6 +13,7 @@ import { OSMOLALITY_UNIT_HEDGE } from './void.ts'
 import {
   STOOL_PRESENCE_INPUTS,
   STOOL_PRESENCE_TEXT,
+  VOLUME_NOT_REPORTED_WITH_STOOL,
   defineMetric,
   isStoolSession,
   type DayInput,
@@ -59,9 +60,10 @@ function voidVolumes(i: DayInput): number[] {
 }
 
 /**
- * Why the day has no volume total, split by cause (F1): voids in sessions with stool, where
- * the device reports no volume, versus any other void without a volume (missing, invalid or
- * negative), e.g. "2 of 5 voids are in sessions with stool (the device reports no volume
+ * Why the day has no volume total, split by cause (F1): voids in sessions with stool whose
+ * volume row is absent, where the device reports no volume, versus any other void without a
+ * volume (missing in a session without stool, or a supplied row that was invalid or
+ * negative, wherever it is: a rejected reading is never called a device omission), e.g. "2 of 5 voids are in sessions with stool (the device reports no volume
  * there); 1 of 5 voids have no volume".
  */
 function missingVolumeReason(i: DayInput): string {
@@ -70,7 +72,9 @@ function missingVolumeReason(i: DayInput): string {
   let other = 0
   for (const v of i.voids) {
     if (v.record.volumeMl !== null) continue
-    if (v.stoolSession) withStool++
+    // only an ABSENT row in a stool session is the systematic omission; derive gives that
+    // void exactly this reason, and a supplied but rejected row keeps its parse reason
+    if (v.stoolSession && v.record.metrics?.[M.urineVolume]?.reason === VOLUME_NOT_REPORTED_WITH_STOOL) withStool++
     else other++
   }
   const parts: string[] = []

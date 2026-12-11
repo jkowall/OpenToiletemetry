@@ -128,9 +128,21 @@ export function stoolObservation(s: DerivedSession): StoolRecord | null {
 }
 
 /**
+ * The field's row was absent, not supplied and rejected: derive's reason for an absent row
+ * says "not present", while a rejected reading keeps its parse reason ("value is negative").
+ * A void without a metrics map (a file or fixture that predates it) gives no contrary
+ * evidence, so it counts as absent.
+ */
+function rowAbsent(mv: MetricValue | undefined): boolean {
+  if (mv === undefined) return true
+  return mv.v === null && typeof mv.reason === 'string' && / not present\b/.test(mv.reason)
+}
+
+/**
  * The note under a void in RecordDetail. A combined visit (stool and urination) has no
  * flow or volume because the device does not report them there, which is said plainly so it
- * does not read as a failed measurement (H8). An average without a peak is usable (H3).
+ * does not read as a failed measurement (H8), but only when those rows are absent: a reading
+ * the device sent and derive rejected is not an omission. An average without a peak is usable (H3).
  * The gate is isStoolSession alone, the same rule the overview and flow lab use to set these
  * voids apart: the void itself shows urination, even when hasUrination is not set (a void
  * can come from a positive active-time.pee, a colour row or an osmolality row).
@@ -138,7 +150,15 @@ export function stoolObservation(s: DerivedSession): StoolRecord | null {
 export function voidFlowNote(s: Pick<DerivedSession, 'hasStool' | 'stool'>, v: VoidRecord): string {
   if (v.flowAvailable) return 'Flow measurements are usable for this void.'
   if (v.avgFlowAvailable) return 'Peak flow was not reported; average flow is usable.'
-  if (isStoolSession(s) && v.volumeMl === null && v.qAvgMlS === null && v.qMaxMlS === null) return NO_FLOW_WITH_STOOL
+  if (
+    isStoolSession(s) &&
+    v.volumeMl === null &&
+    v.qAvgMlS === null &&
+    v.qMaxMlS === null &&
+    [M.urineVolume, M.urineFlowAvg, M.urineFlowMax].every((id) => rowAbsent(v.metrics?.[id]))
+  ) {
+    return NO_FLOW_WITH_STOOL
+  }
   return 'The record has no usable pair of average and peak flow measurements.'
 }
 

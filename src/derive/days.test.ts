@@ -362,6 +362,20 @@ describe('daily volume with combined visits names the cause (F1, H8)', () => {
     })
   })
 
+  it('a combined visit with a supplied but rejected volume is not called a device omission', () => {
+    const rejected = combined('c12', '2026-12-01T12:00:00Z')
+    rejected.metrics = [...(rejected.metrics ?? []), metric('urine.volume', '-5', '2026-12-01T12:00:00Z')]
+    const ds = derive(
+      [pee('p08', '2026-12-01T08:00:00Z'), rejected, pee('p16', '2026-12-01T16:00:00Z'), pee('p20', '2026-12-01T20:00:00Z'), next],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const c = ds.sessions.find((x) => x.id === 'c12')!
+    expect(c.voids[0]!.metrics[M.urineVolume]!.v).toBeNull()
+    expect(c.voids[0]!.metrics[M.urineVolume]!.reason).not.toContain('does not report')
+    expect(ds.days[0]!.metrics[M.dayUrineVolume]).toEqual({ v: null, reason: '1 of 4 voids have no volume' })
+  })
+
   it('a void without volume in a pee-only session keeps the plain reason', () => {
     const ds = derive(
       [
