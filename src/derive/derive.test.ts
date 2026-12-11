@@ -4,6 +4,7 @@ import { ALL_METRIC_IDS, M } from '../contracts/metric-ids.ts'
 import { toDatasetSettings, type Settings } from '../contracts/settings.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
 import { REGISTRY, derive } from './index.ts'
+import { realCombined, realNeither, realPeeOnly, realShapeSet, realStoolOnly } from './real-shape.ts'
 import { UTC_SETTINGS, collectNumbers, generateSessions, metric, rawSession } from './testing.ts'
 import { addDays } from './time.ts'
 
@@ -351,5 +352,70 @@ describe('derive', () => {
     expect(ds.days.some((d) => d.inGap)).toBe(true)
     for (const id of Object.keys(ds.baselines)) expect(ds.baselines[id]).toHaveLength(ds.days.length)
     assertHonest(ds)
+  })
+})
+
+describe('real-shaped sessions: zero activity rows (F5, F11) and stool active time (W1)', () => {
+  const at = (iso: string) => Date.parse(iso)
+
+  it('the lifetime and day void counts equal the number of real voids', () => {
+    const ds = derive(
+      [
+        realPeeOnly({ id: 'p1', startMs: at('2026-12-01T08:00:00Z') }),
+        realNeither({ id: 'n1', startMs: at('2026-12-01T09:00:00Z') }),
+        realStoolOnly({ id: 's1', startMs: at('2026-12-01T10:00:00Z') }),
+        realCombined({ id: 'c1', startMs: at('2026-12-01T12:00:00Z') }),
+        realPeeOnly({ id: 'p2', startMs: at('2026-12-01T15:00:00Z') }),
+        realNeither({ id: 'n2', startMs: at('2026-12-01T18:00:00Z') }),
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    // p1, p2 and the combined visit's one volume-less void; the neither and stool-only
+    // sessions used to add three more
+    expect(ds.sessions.reduce((n, s) => n + s.voids.length, 0)).toBe(3)
+    expect(ds.days[0]!.voidCount).toBe(3)
+    expect(ds.lifetime[M.lifetimeVoidCount]!.v).toBe(3)
+    expect(ds.days[0]!.stoolCount).toBe(2)
+    expect(ds.lifetime[M.lifetimeStoolCount]!.v).toBe(2)
+    expect(ds.sessions.filter((s) => s.stool !== null).map((s) => s.id)).toEqual(['s1', 'c1'])
+  })
+
+  it('3 pee-only sessions do not drag the daily stool active time to 0', () => {
+    const day = (d: number) => `2026-11-${String(d).padStart(2, '0')}`
+    const sessions: ThroneSession[] = []
+    for (let d = 1; d <= 9; d++) {
+      for (const h of [8, 12, 16]) sessions.push(realPeeOnly({ id: `p-${d}-${h}`, startMs: at(`${day(d)}T${String(h).padStart(2, '0')}:00:00Z`) }))
+      sessions.push(
+        realStoolOnly({ id: `s-${d}`, startMs: at(`${day(d)}T10:00:00Z`), activePooS: 40, over: { hasUrination: false } }),
+      )
+    }
+    const ds = derive(sessions, UTC_SETTINGS, OPTS)
+    const series = ds.baselines[M.stoolActiveTime]!
+    // every day: the stool session's 40 s, not the median of [0, 0, 0, 40]
+    expect(series.filter((p) => p.value !== null).map((p) => p.value)).toEqual(Array(9).fill(40))
+    const last = series[series.length - 1]!
+    expect(last.median).toBe(40)
+    for (const s of ds.sessions) {
+      if (s.id.startsWith('p-')) expect(s.metrics[M.stoolActiveTime]).toEqual({ v: null, reason: 'no stool in this session' })
+    }
+  })
+
+  it('one of every real shape derives without NaN and with no phantom record', () => {
+    const ds = derive(realShapeSet(), UTC_SETTINGS, OPTS)
+    for (const [path, x] of collectNumbers(ds)) expect(Number.isFinite(x), path).toBe(true)
+    const byId = new Map(ds.sessions.map((s) => [s.id, s]))
+    for (const id of ['real-shape-pee-1', 'real-shape-pee-avgonly-1', 'real-shape-pee-dense-1']) {
+      expect(byId.get(id)!.stool, id).toBeNull()
+      expect(byId.get(id)!.voids, id).toHaveLength(1)
+    }
+    for (const id of ['real-shape-neither-1', 'real-shape-unknown-1']) {
+      expect(byId.get(id)!.stool, id).toBeNull()
+      expect(byId.get(id)!.voids, id).toEqual([])
+    }
+    for (const id of ['real-shape-stool-1', 'real-shape-stool-nullhabits-1', 'real-shape-photo-1']) {
+      expect(byId.get(id)!.voids, id).toEqual([])
+      expect(byId.get(id)!.stool!.userFeatures, id).toEqual([])
+    }
   })
 })

@@ -141,10 +141,14 @@ export const DOCUMENTED_SERIES: readonly string[] = Object.values(THRONE_SERIES)
  *  seconds : decimal, SECONDS. Negative is null.
  *  class   : lowercase trimmed token (see METRIC_SPEC for accepted values).
  *  hex     : colour, see METRIC_SPEC.
- *  text    : passed through untouched.
+ *  text    : the API sends JSON array strings (usually '[]'). An array gives its non-blank
+ *            string elements; '[]' and a blank row give no entry; anything else is kept as
+ *            one raw entry. The raw row is always kept.
  *
  * Source precedence for timing quantities: the `bathroomHabits` object, then the
- * matching `bathroom-habits.*` series, then (time to first only) `poo.time-to-first-evacuation`.
+ * matching `bathroom-habits.*` series. `poo.time-to-first-evacuation` is NOT a fallback for
+ * the time to first movement: on the real account it equals the habits value in only about
+ * 20% of the visits that carry both.
  */
 export type SeriesParse = 'decimal' | 'count' | 'micros' | 'seconds' | 'class' | 'hex' | 'text'
 

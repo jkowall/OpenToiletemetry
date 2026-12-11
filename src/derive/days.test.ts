@@ -5,6 +5,7 @@ import { awakeInterval, gapFlags, isCoverageOk } from './days.ts'
 import { DAY_TOTAL_IDS, OBSERVED_GAP } from './metrics/day.ts'
 import { derive } from './index.ts'
 import { effectiveSettings } from './settings.ts'
+import { realNeither, realPeeOnly } from './real-shape.ts'
 import { UTC_SETTINGS, metric, rawSession } from './testing.ts'
 import { addDays, inClockWindow, localDayOf, localHourOf, localMinuteOf, resolveWallTime, zonedTimeToUtc } from './time.ts'
 
@@ -249,5 +250,57 @@ describe('wall times and the awake interval on DST days', () => {
       // and the minute just before the start is night
       expect(inClockWindow(localMinuteOf(awake.start - 60_000, NY), s.sleepStartMin, s.sleepEndMin), `${day} before start`).toBe(true)
     }
+  })
+})
+
+describe('zero-valued activity rows are not voids (F5, F11)', () => {
+  const at = (iso: string) => Date.parse(iso)
+  const pee = (id: string, iso: string) => realPeeOnly({ id, startMs: at(iso), volumeMl: 250 })
+  const neither = (id: string, iso: string) => realNeither({ id, startMs: at(iso) })
+  // a session on the next day, so the day under test is not the last day (never covered)
+  const next = rawSession({ id: 'next-day', startTime: '2026-12-02T12:00:00Z' })
+
+  it('3 real voids plus 2 zero-only sessions: 3 voids, not covered, no void count', () => {
+    const ds = derive(
+      [
+        pee('p09', '2026-12-01T09:00:00Z'),
+        neither('n11', '2026-12-01T11:00:00Z'),
+        pee('p13', '2026-12-01T13:00:00Z'),
+        neither('n16', '2026-12-01T16:00:00Z'),
+        pee('p20', '2026-12-01T20:00:00Z'),
+        next,
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const d = ds.days[0]!
+    expect(d.sessionCount).toBe(5)
+    expect(d.voidCount).toBe(3)
+    expect(d.stoolCount).toBe(0)
+    // the 7 h gap from 13:00 to 20:00 stands: the zero-only sessions used to close it
+    expect(d.coverageOk).toBe(false)
+    expect(d.metrics[M.dayVoidCount]!.v).toBeNull()
+    expect(d.metrics[M.dayVoidCount]!.reason).toBeTruthy()
+  })
+
+  it('4 measured voids plus a zero-only session: void count 4 and a day volume', () => {
+    const ds = derive(
+      [
+        pee('p08', '2026-12-01T08:00:00Z'),
+        pee('p12', '2026-12-01T12:00:00Z'),
+        neither('n14', '2026-12-01T14:00:00Z'),
+        pee('p16', '2026-12-01T16:00:00Z'),
+        pee('p20', '2026-12-01T20:00:00Z'),
+        next,
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const d = ds.days[0]!
+    expect(d.voidCount).toBe(4)
+    expect(d.coverageOk).toBe(true)
+    expect(d.metrics[M.dayVoidCount]).toEqual({ v: 4 })
+    // a phantom void with no volume used to make this null ("1 of 5 voids have no volume")
+    expect(d.metrics[M.dayUrineVolume]).toEqual({ v: 1000 })
   })
 })

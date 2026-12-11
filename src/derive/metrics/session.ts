@@ -15,10 +15,15 @@ import {
   NEEDS_DATASET_REASON,
   defineMetric,
   isStoolSession,
+  STOOL_PRESENCE_INPUTS,
+  STOOL_PRESENCE_TEXT,
   type MetricEntry,
   type SessionInput,
 } from './types.ts'
 import type { Fact } from '../values.ts'
+
+/** Why a stool-only metric is null on a session that is not a stool session. */
+export const NOT_A_STOOL_SESSION_REASON = 'no stool in this session'
 
 /** Trailing window for the time-to-first robust z, days. */
 export const TTF_Z_WINDOW_DAYS = 28
@@ -256,8 +261,8 @@ export const SESSION_METRICS: readonly MetricEntry<SessionInput>[] = [
       valueType: 'number',
       trendable: true,
       description: 'Seconds from the start of the visit to the first bowel movement.',
-      formula: '`timeToFirstEvacuationS`, else the bathroom-habits series, else `poo.time-to-first-evacuation`',
-      inputs: ['bathroomHabits.timeToFirstEvacuationS', S.habitsTimeToFirst, S.pooTimeToFirst],
+      formula: '`timeToFirstEvacuationS`, else the bathroom-habits series',
+      inputs: ['bathroomHabits.timeToFirstEvacuationS', S.habitsTimeToFirst],
       guard: 'present',
     },
     (i) => fromNumberFact(i.facts.timeToFirstS),
@@ -335,12 +340,13 @@ export const SESSION_METRICS: readonly MetricEntry<SessionInput>[] = [
       scope: 'session',
       valueType: 'number',
       trendable: true,
-      description: 'Time the device detected defecation, converted from microseconds.',
+      description:
+        'Time the device detected defecation, converted from microseconds. Null on a session that is not a stool session: the device sends active-time.poo = 0 on nearly every visit, and a 0 from a visit without stool is not a stool observation.',
       formula: '`active-time.poo` / 1e6',
-      inputs: [S.activeTimePoo],
-      guard: 'present',
+      inputs: [S.activeTimePoo, ...STOOL_PRESENCE_INPUTS],
+      guard: `present and valid, and the session is a stool session (${STOOL_PRESENCE_TEXT})`,
     },
-    (i) => fromNumberFact(i.facts.activePooS),
+    (i) => (isStoolSession(i.session) ? fromNumberFact(i.facts.activePooS) : none(NOT_A_STOOL_SESSION_REASON)),
   ),
   defineMetric<SessionInput>(
     {

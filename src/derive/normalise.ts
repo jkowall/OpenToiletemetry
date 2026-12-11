@@ -244,22 +244,58 @@ function bristolSource(chosen: Fact<number>): StoolRecord['bristolSource'] {
   return 'score'
 }
 
-const STOOL_SERIES: readonly string[] = [
-  S.bss,
-  S.userBss,
-  S.pooTimeToFirst,
-  S.pooBuoyancy,
-  S.pooDiameter,
-  S.pooVolume,
-  S.userPooSize,
-  S.userStoolFeatures,
-  S.userSymptoms,
+/**
+ * Stool timing and count series. A row of one of these is evidence of a stool only when
+ * its parsed value is above 0: the API sends active-time.poo = '0' on nearly every device
+ * visit, stool or not (real-account probe, F5).
+ */
+const STOOL_TIMING_SERIES: readonly string[] = [
   S.activeTimePoo,
+  S.pooTimeToFirst,
   S.habitsTimeToFirst,
   S.habitsEvacuations,
   S.habitsActiveEvacuation,
   S.habitsWrapUp,
 ]
+
+/** The bathroomHabits fields that are stool timing or counts, with their parse rule. */
+const STOOL_TIMING_HABITS: ReadonlyArray<readonly [string, (raw: unknown) => number | null]> = [
+  ['timeToFirstEvacuationS', habitSeconds],
+  ['activeEvacuationTimeS', habitSeconds],
+  ['wrapUpTimeS', habitSeconds],
+  ['numberOfEvacuations', habitCount],
+]
+
+/** The user's own stool entries (text rule); evidence only when they hold an entry. */
+const STOOL_TEXT_SERIES: readonly string[] = [S.userStoolFeatures, S.userSymptoms, S.userPooSize]
+
+/** A parsed number above 0: the only timing or count value that is evidence of an activity. */
+function isPositive(f: Fact<number>): boolean {
+  return f.value !== null && f.value > 0
+}
+
+/** Some row of a numeric series parses to a value above 0. */
+function anyPositiveRow(table: SeriesTable, series: string): boolean {
+  return table.rows(series).some((r) => isPositive(numericFact(series, r.value)))
+}
+
+/**
+ * Positive evidence of urination in a session's rows (VOID CONSTRUCTION): a documented
+ * urine.* row whose value passes its parse rule (a valid colour, or a number above 0), or
+ * an active-time.pee row above 0. A zero, empty or invalid row is not evidence: the API
+ * sends active-time.pee = '0' on stool-only visits and on visits with neither activity
+ * (F5, F11). Unknown urine.* series have no parse rule and are not evidence.
+ */
+function hasUrineEvidence(table: SeriesTable): boolean {
+  for (const [series, rows] of table.bySeries) {
+    if (series === S.urineColor) {
+      if (rows.some((r) => normaliseHex(r.value) !== null)) return true
+    } else if (series.startsWith('urine.') || series === S.activeTimePee) {
+      if (rows.some((r) => isPositive(numericFact(series, r.value)))) return true
+    }
+  }
+  return false
+}
 
 /** One void as built from the rows: its record, its facts and its instant at full precision. */
 interface BuiltVoid {
@@ -285,10 +321,7 @@ function buildVoidFacts(
   hasUrination: boolean,
 ): BuiltVoid[] {
   const volumeRows = table.rows(S.urineVolume)
-  const anyUrine = [...table.bySeries.keys()].some(
-    (s) => s.startsWith('urine.') || s === S.activeTimePee,
-  )
-  const count = volumeRows.length > 0 ? volumeRows.length : hasUrination || anyUrine ? 1 : 0
+  const count = volumeRows.length > 0 ? volumeRows.length : hasUrination || hasUrineEvidence(table) ? 1 : 0
   if (count === 0) return []
 
   const matchedRow = (series: string, k: number): Row | Fact<never> => {
@@ -455,10 +488,11 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
     buoyancy: classFact(table, S.pooBuoyancy, parseBuoyancy),
     diameter: classFact(table, S.pooDiameter, parseSizeClass),
     volume: classFact(table, S.pooVolume, parseSizeClass),
+    // poo.time-to-first-evacuation is NOT a fallback: it equals the habits value in only
+    // about 20% of the visits that carry both (real-account probe, F8)
     timeToFirstS: firstOf(
       habitFact(habits, 'timeToFirstEvacuationS', habitSeconds),
       table.latestNumber(S.habitsTimeToFirst),
-      table.latestNumber(S.pooTimeToFirst),
     ),
     activeEvacuationS: firstOf(
       habitFact(habits, 'activeEvacuationTimeS', habitSeconds),
@@ -475,16 +509,22 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
     activePeeSumS: peeActiveSum(table, voidFacts.length),
   }
 
-  // The StoolRecord exists whenever the session carries any stool input (contract). Whether
-  // the session COUNTS as a stool is decided by the single presence rule, isStoolSession.
+  // The StoolRecord exists when the session carries POSITIVE stool input (contract): the
+  // flag, a valid Bristol type or class, a user entry, or a timing or count above 0. A zero
+  // row or an empty JSON array is not input. Whether the session COUNTS as a stool is
+  // decided by the single presence rule, isStoolSession; a record that holds only timing
+  // is not a stool.
+  const userFeatures = textRows(table, S.userStoolFeatures)
+  const userSymptoms = textRows(table, S.userSymptoms)
   const hasStoolData =
     hasStool ||
     facts.bristol.value !== null ||
-    STOOL_SERIES.some((s) => table.has(s)) ||
-    (habits !== undefined &&
-      ['timeToFirstEvacuationS', 'activeEvacuationTimeS', 'wrapUpTimeS', 'numberOfEvacuations'].some(
-        (k) => habits[k] !== undefined && habits[k] !== null,
-      ))
+    facts.volume.value !== null ||
+    facts.diameter.value !== null ||
+    facts.buoyancy.value !== null ||
+    STOOL_TEXT_SERIES.some((s) => textRows(table, s).length > 0) ||
+    STOOL_TIMING_SERIES.some((s) => anyPositiveRow(table, s)) ||
+    STOOL_TIMING_HABITS.some(([field, parse]) => isPositive(habitFact(habits, field, parse)))
 
   const stool: StoolRecord | null = hasStoolData
     ? {
@@ -499,8 +539,8 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
         activeEvacuationS: facts.activeEvacuationS.value,
         wrapUpS: facts.wrapUpS.value,
         tpWads: facts.tpWads.value,
-        userFeatures: textRows(table, S.userStoolFeatures),
-        userSymptoms: textRows(table, S.userSymptoms),
+        userFeatures,
+        userSymptoms,
       }
     : null
 
@@ -581,6 +621,9 @@ function peeActiveSum(table: SeriesTable, voidCount: number): Fact<number> {
     else sum.add(v)
   }
   if (invalid > 0) return missing(`${invalid} of ${rows.length} ${series} rows are not valid, so their sum is incomplete`)
+  // no void and only zero rows: the device reported no urination time, which is a true 0
+  // (F5 zero rows on stool-only visits), not rows that cannot be matched
+  if (voidCount === 0 && sum.value === 0) return fact(0, series)
   if (rows.length !== voidCount) {
     return missing(
       rows.length < voidCount
@@ -593,9 +636,35 @@ function peeActiveSum(table: SeriesTable, voidCount: number): Fact<number> {
   return fact(total, series)
 }
 
+/**
+ * The entries of one text row. The API sends user-input.* as JSON array strings, usually
+ * '[]' (F12): an array gives its non-blank string elements (trimmed) and any other non-null
+ * element as JSON text, so an empty array is no entry. A blank row is no entry. Anything
+ * else (a JSON object, free text, malformed JSON) is kept as one raw entry.
+ */
+function textEntries(value: string): string[] {
+  const t = value.trim()
+  if (t === '') return []
+  if (t.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(t)
+      if (Array.isArray(parsed)) {
+        return parsed.flatMap((x: unknown) => {
+          if (typeof x === 'string') return x.trim() === '' ? [] : [x.trim()]
+          if (x === null || x === undefined) return []
+          return [JSON.stringify(x)]
+        })
+      }
+    } catch {
+      // not JSON: kept as one raw entry below
+    }
+  }
+  return [value]
+}
+
 function textRows(table: SeriesTable, series: string): string[] {
   const raw = Object.hasOwn(table.rawSeries, series) ? table.rawSeries[series] : undefined
-  return raw === undefined ? [] : raw.map((r) => r.value)
+  return raw === undefined ? [] : raw.flatMap((r) => textEntries(r.value))
 }
 
 /**

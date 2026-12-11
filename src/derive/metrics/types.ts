@@ -57,17 +57,11 @@ export function defineMetric<I>(
 }
 
 /**
- * THE stool-presence rule, used by every count, history and rolling metric: a session is
- * a stool session when it is flagged hasStool, or carries a Bristol type, or carries
- * positive stool-specific evidence (a valid poo.volume, poo.diameter or poo.buoyancy
- * class). Timing rows, wad counts, free text and values that fail their parse rule are
- * not evidence of a stool.
+ * THE stool-presence rule, used by every count, history and rolling metric. It lives in
+ * the contract (src/contracts/derived.ts) so that derive, the script compiler and the UI
+ * share one copy; re-exported here for the derive modules.
  */
-export function isStoolSession(s: Pick<DerivedSession, 'hasStool' | 'stool'>): boolean {
-  if (s.hasStool) return true
-  const st = s.stool
-  return st !== null && (st.bristol !== null || st.volume !== null || st.diameter !== null || st.buoyancy !== null)
-}
+export { isStoolSession } from '../../contracts/derived.ts'
 
 /** What the count metrics list as their inputs for the stool-presence rule. */
 export const STOOL_PRESENCE_INPUTS: readonly string[] = [

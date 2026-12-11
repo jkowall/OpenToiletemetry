@@ -13,6 +13,9 @@ import {
   WELLNESS_NOTE,
 } from './tools.ts'
 import { makeDataset } from './fixture.ts'
+import { derive } from '../derive/index.ts'
+import { realPeeOnly, realStoolOnly } from '../derive/real-shape.ts'
+import { UTC_SETTINGS } from '../derive/testing.ts'
 import { NON_AFFILIATION, WELLNESS_NOTE as LEGAL_WELLNESS_NOTE } from '../contracts/legal.ts'
 
 const ds = makeDataset()
@@ -453,5 +456,31 @@ describe('round 2: aggregates, ordinal metrics, null durations and scores', () =
     expect(scores.bathroomHabitsScore).toMatchObject({ v: 3, kind: 'measured' })
     expect(scores.hydrationScore).toMatchObject({ v: 250 })
     expect(JSON.stringify(scores)).not.toContain('125')
+  })
+})
+
+describe('real-shaped sessions (F5, F12)', () => {
+  const real = derive(
+    [
+      realPeeOnly({ id: 'real-pee-1', startMs: Date.parse('2026-12-01T08:00:00Z'), userInputs: 'empty' }),
+      realStoolOnly({ id: 'real-stool-1', startMs: Date.parse('2026-12-01T09:00:00Z'), userInputs: 'empty' }),
+      realStoolOnly({ id: 'real-stool-2', startMs: Date.parse('2026-12-01T10:00:00Z'), userInputs: ['bloating'] }),
+    ],
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T00:00:00Z', demo: true },
+  )
+
+  it('an empty JSON array user input is not counted as withheld text', () => {
+    const s = (getSession(real, { id: 'real-stool-1' }) as Obj).session
+    expect(s.untrustedTextWithheld).toMatchObject({ userFeatures: 0, userSymptoms: 0 })
+    const entered = (getSession(real, { id: 'real-stool-2' }) as Obj).session
+    expect(entered.untrustedTextWithheld).toMatchObject({ userFeatures: 1, userSymptoms: 0 })
+  })
+
+  it('a pee-only visit with a zero active-time.poo row has no stool record', () => {
+    const s = (getSession(real, { id: 'real-pee-1' }) as Obj).session
+    expect(s.stool).toBeNull()
+    expect(s.voids).toHaveLength(1)
+    expect(s.untrustedTextWithheld).toMatchObject({ userFeatures: 0, userSymptoms: 0 })
   })
 })

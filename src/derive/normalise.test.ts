@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { M } from '../contracts/metric-ids.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
+import { isStoolSession } from '../contracts/derived.ts'
 import { normaliseSession } from './index.ts'
-import { UTC_SETTINGS, metric, rawSession } from './testing.ts'
+import {
+  realAppImage,
+  realCombined,
+  realNeither,
+  realPeeOnly,
+  realStoolNullHabits,
+  realStoolOnly,
+  realUnknownType,
+} from './real-shape.ts'
+import { UTC_SETTINGS, collectNumbers, metric, rawSession } from './testing.ts'
 
 const T0 = '2026-12-01T10:00:00Z'
 const T1 = '2026-12-01T10:00:30Z'
@@ -68,7 +78,17 @@ describe('void construction', () => {
 
   it('0 volume rows and no urination signal gives no voids', () => {
     expect(norm({ hasUrination: false, metrics: [] }).voids).toEqual([])
+    // a positive active-time.pee row is urine evidence
     expect(norm({ hasUrination: false, metrics: [metric('active-time.pee', '1000000')] }).voids).toHaveLength(1)
+    // a zero, empty or invalid row is not (F5: the API sends '0' on every device visit)
+    expect(norm({ hasUrination: false, metrics: [metric('active-time.pee', '0')] }).voids).toEqual([])
+    expect(norm({ hasUrination: false, metrics: [metric('active-time.pee', '')] }).voids).toEqual([])
+    expect(norm({ hasUrination: false, metrics: [metric('urine.flow.avg', '0')] }).voids).toEqual([])
+    expect(norm({ hasUrination: false, metrics: [metric('urine.color.avg', 'not a colour')] }).voids).toEqual([])
+    expect(norm({ hasUrination: false, metrics: [metric('urine.brand-new-series', '5')] }).voids).toEqual([])
+    // a valid colour or a positive osmolality is
+    expect(norm({ hasUrination: false, metrics: [metric('urine.color.avg', '#e0c060')] }).voids).toHaveLength(1)
+    expect(norm({ hasUrination: false, metrics: [metric('urine.osmolality.max-estimate', '500')] }).voids).toHaveLength(1)
   })
 
   it('t is null when the volume timestamp equals the session start', () => {
@@ -143,6 +163,27 @@ describe('stool record', () => {
     expect(s.stool!.userFeatures).toEqual(['{"a":1}'])
     expect(s.stool!.userSymptoms).toEqual(['free text'])
   })
+
+  it('user text rows: a JSON array gives its entries, an empty array or a blank row gives none (F12)', () => {
+    const entries = (value: string) =>
+      norm({ hasStool: true, metrics: [metric('user-input.stool-features', value)] }).stool!.userFeatures
+    expect(entries('[]')).toEqual([])
+    expect(entries(' [ ] ')).toEqual([])
+    expect(entries('["bloating"]')).toEqual(['bloating'])
+    expect(entries('[" ", "x"]')).toEqual(['x'])
+    expect(entries('[" a ", 3, null, {"k":1}]')).toEqual(['a', '3', '{"k":1}'])
+    expect(entries('')).toEqual([])
+    expect(entries('   ')).toEqual([])
+    expect(entries('{"a":1}')).toEqual(['{"a":1}'])
+    expect(entries('[not json')).toEqual(['[not json'])
+    const two = norm({
+      hasStool: true,
+      metrics: [metric('user-input.symptoms', '[]'), metric('user-input.symptoms', '["cramps","tired"]')],
+    })
+    expect(two.stool!.userSymptoms).toEqual(['cramps', 'tired'])
+    // the raw rows are kept untouched for the provenance drawer
+    expect(two.rawSeries['user-input.symptoms']!.map((r) => r.value)).toEqual(['[]', '["cramps","tired"]'])
+  })
 })
 
 describe('timing sources and session duration', () => {
@@ -169,7 +210,7 @@ describe('timing sources and session duration', () => {
     expect(s.metrics[M.sessionDuration]).toEqual({ v: null, reason: 'endTime missing or unparseable' })
   })
 
-  it('precedence: bathroomHabits object, then series, then poo.time-to-first-evacuation', () => {
+  it('precedence: bathroomHabits object, then series; poo.time-to-first-evacuation is never a fallback', () => {
     const all = norm({
       hasStool: true,
       bathroomHabits: { timeToFirstEvacuationS: 10, totalTpWads: '3' },
@@ -188,9 +229,15 @@ describe('timing sources and session duration', () => {
     })
     expect(series.metrics[M.stoolTimeToFirst]).toEqual({ v: 20, src: 'bathroom-habits.time-to-first-evacuation-s' })
     expect(series.metrics[M.stoolTpWads]!.v).toBeNull()
+    // W2: this used to fall back to poo.time-to-first-evacuation (30). That series equals
+    // the habits value in only about 20% of real visits (F8), so it is not a substitute.
     const poo = norm({ hasStool: true, metrics: [metric('poo.time-to-first-evacuation', '30')] })
-    expect(poo.metrics[M.stoolTimeToFirst]).toEqual({ v: 30, src: 'poo.time-to-first-evacuation' })
-    expect(poo.stool!.timeToFirstS).toBe(30)
+    expect(poo.metrics[M.stoolTimeToFirst]!.v).toBeNull()
+    expect(poo.metrics[M.stoolTimeToFirst]!.reason).toMatch(/bathroomHabits.timeToFirstEvacuationS not present/)
+    expect(poo.metrics[M.stoolTimeToFirst]!.reason).toMatch(/bathroom-habits.time-to-first-evacuation-s not present/)
+    expect(poo.stool!.timeToFirstS).toBeNull()
+    // the raw row is still kept
+    expect(poo.rawSeries['poo.time-to-first-evacuation']).toHaveLength(1)
   })
 
   it('counts from the bathroomHabits object are integer strings', () => {
@@ -284,5 +331,141 @@ describe('session fields', () => {
     const over = norm({ bathroomHabits: { totalSessionTimeS: 10 }, metrics: [metric('active-time.total', '40000000')] })
     expect(over.metrics[M.dwellRatio]!.v).toBe(0)
     expect(norm({}).metrics[M.dwellRatio]!.reason).toMatch(/active-time/)
+  })
+})
+
+describe('presence evidence on real-shaped sessions (F5, F11, F12)', () => {
+  const real = (raw: ThroneSession) => {
+    const s = normaliseSession(raw, UTC_SETTINGS)
+    expect(s).not.toBeNull()
+    return s!
+  }
+
+  it('a pee-only visit with active-time.poo 0 has no StoolRecord and one void', () => {
+    const s = norm({
+      hasUrination: true,
+      metrics: [
+        metric('urine.volume', '250'),
+        metric('urine.flow.avg', '12'),
+        metric('urine.flow.max', '20'),
+        metric('active-time.pee', '18000000'),
+        metric('active-time.poo', '0'),
+        metric('active-time.total', '18000000'),
+      ],
+    })
+    expect(s.stool).toBeNull()
+    expect(isStoolSession(s)).toBe(false)
+    expect(s.voids).toHaveLength(1)
+    expect(s.voids[0]!.activeS).toBe(18)
+    // W1: a 0 from a visit without stool is not a stool observation
+    expect(s.metrics[M.stoolActiveTime]).toEqual({ v: null, reason: 'no stool in this session' })
+    const r = real(realPeeOnly())
+    expect(r.stool).toBeNull()
+    expect(r.voids).toHaveLength(1)
+    expect(r.metrics[M.stoolActiveTime]!.v).toBeNull()
+  })
+
+  it('a visit with neither activity (three zero rows) has no stool and no void', () => {
+    const s = real(realNeither())
+    expect(s.stool).toBeNull()
+    expect(s.voids).toEqual([])
+    expect(s.metrics[M.stoolActiveTime]!.v).toBeNull()
+    // the zero rows are still kept raw
+    expect(Object.keys(s.rawSeries).sort()).toEqual(['active-time.pee', 'active-time.poo', 'active-time.total'])
+  })
+
+  it('a stool-only visit with active-time.pee 0 has no void; its active time is the stool time', () => {
+    const s = norm({
+      hasStool: true,
+      bathroomHabits: { totalSessionTimeS: 100 },
+      metrics: [metric('active-time.pee', '0'), metric('active-time.poo', '30000000'), metric('bss', '4'), metric('poo.volume', 'medium')],
+    })
+    expect(s.voids).toEqual([])
+    expect(s.stool!.activeS).toBe(30)
+    expect(s.metrics[M.stoolActiveTime]).toEqual({ v: 30, src: 'active-time.poo' })
+    // no active-time.total: pee (a true 0, no void) + poo; this used to be null with the
+    // reason "1 active-time.pee rows for 0 voids: ambiguous, not matched"
+    expect(s.metrics[M.dwellRatio]!.v).toBeCloseTo(0.7, 12)
+    expect(s.metrics[M.dwellRatio]!.src).toBe('active-time.pee+active-time.poo')
+    const r = real(realStoolOnly())
+    expect(r.voids).toEqual([])
+    expect(isStoolSession(r)).toBe(true)
+  })
+
+  it('hasUrination with a zero active-time.pee row and no volume still gives one void', () => {
+    const s = norm({ hasUrination: true, metrics: [metric('active-time.pee', '0')] })
+    expect(s.voids).toHaveLength(1)
+    expect(s.voids[0]!.volumeMl).toBeNull()
+    expect(s.voids[0]!.activeS).toBe(0)
+  })
+
+  it('a combined visit (colour and osmolality only, F1) gives one void with a null volume', () => {
+    const s = real(realCombined())
+    expect(s.voids).toHaveLength(1)
+    expect(s.voids[0]!.volumeMl).toBeNull()
+    expect(s.voids[0]!.osmolality).toBe(610)
+    expect(s.voids[0]!.activeS).toBe(18)
+    expect(isStoolSession(s)).toBe(true)
+    // a combined visit without the hasUrination flag still has its void through its rows
+    expect(real(realCombined({ over: { hasUrination: false } })).voids).toHaveLength(1)
+  })
+
+  it('a positive stool timing without the flag keeps a StoolRecord that is not a stool', () => {
+    const s = norm({ metrics: [metric('active-time.poo', '30000000')] })
+    expect(s.stool).not.toBeNull()
+    expect(s.stool!.activeS).toBe(30)
+    expect(isStoolSession(s)).toBe(false)
+    expect(s.metrics[M.stoolActiveTime]).toEqual({ v: null, reason: 'no stool in this session' })
+    expect(norm({ metrics: [metric('poo.time-to-first-evacuation', '12')] }).stool).not.toBeNull()
+    expect(norm({ bathroomHabits: { numberOfEvacuations: '2' } }).stool).not.toBeNull()
+    expect(norm({ metrics: [metric('bathroom-habits.wrapup-time-s', '15')] }).stool).not.toBeNull()
+  })
+
+  it('zero, empty or invalid stool inputs do not create a StoolRecord', () => {
+    expect(norm({ metrics: [metric('active-time.poo', '0')] }).stool).toBeNull()
+    expect(norm({ metrics: [metric('poo.time-to-first-evacuation', '0')] }).stool).toBeNull()
+    expect(norm({ metrics: [metric('bathroom-habits.total-number-evacuations', '0')] }).stool).toBeNull()
+    expect(norm({ metrics: [metric('poo.volume', 'bogus')] }).stool).toBeNull()
+    expect(norm({ metrics: [metric('bss', '9')] }).stool).toBeNull()
+    expect(
+      norm({ bathroomHabits: { numberOfEvacuations: '0', timeToFirstEvacuationS: 0, activeEvacuationTimeS: null, wrapUpTimeS: null } }).stool,
+    ).toBeNull()
+    // F12: an empty JSON array is no entry, so no record
+    expect(norm({ metrics: [metric('user-input.stool-features', '[]')] }).stool).toBeNull()
+    expect(norm({ metrics: [metric('user-input.symptoms', '[]'), metric('user-input.poo-size', '')] }).stool).toBeNull()
+    expect(real(realPeeOnly({ userInputs: 'empty' })).stool).toBeNull()
+    // a real entry is input
+    expect(norm({ metrics: [metric('user-input.stool-features', '["bloating"]')] }).stool!.userFeatures).toEqual(['bloating'])
+    // a valid class is, and it makes the session a stool session
+    const cls = norm({ metrics: [metric('poo.volume', 'small')] })
+    expect(cls.stool!.volume).toBe('small')
+    expect(isStoolSession(cls)).toBe(true)
+  })
+
+  it('hasStool with all-null bathroomHabits (F7) still has a StoolRecord', () => {
+    const s = real(realStoolNullHabits())
+    expect(s.stool).not.toBeNull()
+    expect(isStoolSession(s)).toBe(true)
+    expect(s.stool!.evacuations).toBeNull()
+    expect(s.stool!.timeToFirstS).toBeNull()
+    expect(s.stool!.userFeatures).toEqual([])
+    expect(s.voids).toEqual([])
+  })
+
+  it('a stool visit with active-time.poo 0 still reports a measured 0 (the guard is presence, not value)', () => {
+    const s = norm({ hasStool: true, metrics: [metric('active-time.poo', '0')] })
+    expect(s.stool!.activeS).toBe(0)
+    expect(s.metrics[M.stoolActiveTime]).toEqual({ v: 0, src: 'active-time.poo' })
+  })
+
+  it('a photo entry and an unknown type normalise without voids or NaN', () => {
+    const photo = real(realAppImage())
+    expect(photo.voids).toEqual([])
+    expect(photo.stool!.bristol).toBe(5)
+    expect(photo.durationS).toBe(0)
+    const unknown = real(realUnknownType())
+    expect(unknown.voids).toEqual([])
+    expect(unknown.stool).toBeNull()
+    for (const [path, x] of collectNumbers([photo, unknown])) expect(Number.isFinite(x), path).toBe(true)
   })
 })

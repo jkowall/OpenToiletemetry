@@ -73,8 +73,12 @@ export type Buoyancy = 'sinking' | 'floating' | 'mixed'
  * VOID CONSTRUCTION (normative):
  *  - Let V = the urine.volume rows sorted by (timestamp, original array index).
  *  - |V| >= 1: one VoidRecord per row, index i = position in that order.
- *  - |V| == 0 and (hasUrination or any urine.* / active-time.pee row exists): exactly one
- *    VoidRecord with volumeMl null.
+ *  - |V| == 0 and (hasUrination, or a documented urine.* row whose value passes its parse
+ *    rule and, for a number, is above 0, or an active-time.pee row whose value is above 0):
+ *    exactly one VoidRecord with volumeMl null. A zero, empty or invalid row is not
+ *    evidence of a void: the API sends active-time.pee = '0' on stool-only visits and on
+ *    visits with neither activity. A combined visit (stool and urination) carries colour
+ *    and osmolality but no volume, so it still gets its one void.
  *  - Every other per-void series (urine.flow.avg, urine.flow.max, osmolality, colour,
  *    active-time.pee) is matched ONE-TO-ONE BY RANK: if it has exactly |V| rows (or
  *    exactly 1 row when there is exactly 1 void), the k-th row in (timestamp, index) order
@@ -128,7 +132,12 @@ export interface StoolRecord {
   activeEvacuationS: number | null
   wrapUpS: number | null
   tpWads: number | null
-  /** raw user entries, one string per row, untouched (may be JSON or free text) */
+  /**
+   * The user's entries. A row holding a JSON array string (the API's usual form, often
+   * '[]') contributes its non-blank string elements, trimmed, and any other element as
+   * JSON text; a blank row contributes nothing; any other row is kept as one raw string
+   * (JSON object or free text). An empty array is therefore no entry at all.
+   */
   userFeatures: string[]
   userSymptoms: string[]
 }
@@ -157,7 +166,15 @@ export interface DerivedSession {
   /** true when the local start time is inside the sleep window */
   night: boolean
   voids: VoidRecord[]
-  /** non-null when hasStool is true or any stool series exists */
+  /**
+   * Non-null when hasStool is true or the session carries positive stool input: a valid
+   * Bristol type, a valid poo.volume / poo.diameter / poo.buoyancy class, a non-empty user
+   * entry, or a stool timing or count (active-time.poo, poo.time-to-first-evacuation, a
+   * bathroomHabits field or bathroom-habits series) whose value is above 0. A zero row or
+   * an empty JSON array does not create it (the API sends active-time.poo = '0' on nearly
+   * every device visit). Whether the session COUNTS as a stool is isStoolSession: a record
+   * that holds only timing is not a stool, and no consumer draws or counts it as one.
+   */
   stool: StoolRecord | null
   scores: ThroneScores
   insights: Record<string, string>
@@ -171,6 +188,30 @@ export interface DerivedSession {
   updated: string
   /** every raw metric row grouped by series, in original order, for the provenance drawer */
   rawSeries: Record<string, ThroneMetric[]>
+}
+
+/**
+ * THE stool-presence rule, shared by derive, the script compiler and the UI (re-exported
+ * by src/derive/metrics/types.ts and src/ui-core/lib/shape.ts): a session is a stool
+ * session when it is flagged hasStool, or carries a Bristol type, or carries positive
+ * stool-specific evidence (a valid poo.volume, poo.diameter or poo.buoyancy class).
+ * Timing rows, wad counts, free text and values that fail their parse rule are not
+ * evidence of a stool, so a StoolRecord that holds only those is not a stool.
+ *
+ * Tolerant of partial JSON (a missing stool or field reads as absent), because the UI
+ * applies it to a dataset read from disk.
+ */
+export function isStoolSession(s: Pick<DerivedSession, 'hasStool' | 'stool'>): boolean {
+  if (s.hasStool === true) return true
+  const st = s.stool
+  return (
+    st !== null &&
+    st !== undefined &&
+    ((st.bristol !== null && st.bristol !== undefined) ||
+      (st.volume !== null && st.volume !== undefined) ||
+      (st.diameter !== null && st.diameter !== undefined) ||
+      (st.buoyancy !== null && st.buoyancy !== undefined))
+  )
 }
 
 export interface DerivedDay {

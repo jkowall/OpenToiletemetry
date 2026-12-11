@@ -12,6 +12,7 @@ import type {
   MetricValue,
   VoidRecord,
 } from '../../contracts/derived.ts'
+import { isStoolSession } from '../../contracts/derived.ts'
 import { M } from '../../contracts/metric-ids.ts'
 import { MIN_VALID_VOID_ML } from '../../contracts/models.ts'
 import { asKind, effectiveKind, fmtHour, localClock, parseDay } from './format.ts'
@@ -59,24 +60,13 @@ export function isExplicitlyUnobserved(mv: MetricValue | undefined): boolean {
 }
 
 /**
- * THE stool-presence rule, mirrored from derive (src/derive/metrics/types.ts isStoolSession,
- * which is not part of derive's public entry point). A session is a stool session when it is
- * flagged hasStool, or carries a Bristol type, or a stool volume, diameter or buoyancy class.
- * A StoolRecord that exists only to hold timing rows, wad counts or free text is NOT a
- * stool: every UI stool count uses this, and a drift test compares it with derive.
+ * THE stool-presence rule: the one copy in the contract (src/contracts/derived.ts), which
+ * derive and the script compiler use too. A session is a stool session when it is flagged
+ * hasStool, or carries a Bristol type, or a stool volume, diameter or buoyancy class. A
+ * StoolRecord that exists only to hold timing rows, wad counts or free text is NOT a stool:
+ * every UI stool count uses this.
  */
-export function isStoolSession(s: Pick<DerivedSession, 'hasStool' | 'stool'>): boolean {
-  if (s.hasStool === true) return true
-  const st = s.stool
-  return (
-    st !== null &&
-    st !== undefined &&
-    ((st.bristol !== null && st.bristol !== undefined) ||
-      (st.volume !== null && st.volume !== undefined) ||
-      (st.diameter !== null && st.diameter !== undefined) ||
-      (st.buoyancy !== null && st.buoyancy !== undefined))
-  )
-}
+export { isStoolSession }
 
 /** First dotted segment: 'urine.day.volume' -> 'urine'. */
 export function metricPrefix(id: string): string {

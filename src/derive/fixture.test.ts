@@ -523,7 +523,14 @@ function medianOf(values: number[]): number {
 /** Every void of the raw fixture, by the contract's construction rule, written out by hand. */
 function handVoids(r: ThroneSession): Array<{ t: number; volume: number | null; qAvg: number | null; qMax: number | null }> {
   const vol = rowsOf(r, 'urine.volume')
-  const anyUrine = (r.metrics ?? []).some((m) => m.series.startsWith('urine.') || m.series === 'active-time.pee')
+  // urine evidence is a value, not a series name: a valid colour, or a documented numeric
+  // urine.* or active-time.pee value above 0 (a zero activity row is not a void, F5)
+  const numericUrine = ['urine.flow.avg', 'urine.flow.max', 'urine.osmolality.max-estimate', 'active-time.pee']
+  const anyUrine = (r.metrics ?? []).some(
+    (m) =>
+      (m.series === 'urine.color.avg' && /^#?[0-9a-fA-F]{6}$|^#[0-9a-fA-F]{3}$/.test(m.value.trim())) ||
+      (numericUrine.includes(m.series) && /^\d+(\.\d*)?$/.test(m.value.trim()) && Number(m.value) > 0),
+  )
   const count = vol.length > 0 ? vol.length : r.hasUrination || anyUrine ? 1 : 0
   const avg = rowsOf(r, 'urine.flow.avg')
   const max = rowsOf(r, 'urine.flow.max')
