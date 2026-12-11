@@ -24,6 +24,7 @@ import type {
 } from '../contracts/derived.ts'
 import type { HudItem, StoolEvent, UrineEvent } from '../contracts/script.ts'
 import { M } from '../contracts/metric-ids.ts'
+import { KNOWN_SESSION_TYPES } from '../contracts/throne.ts'
 import {
   DEFAULT_BRISTOL,
   EXTRUSION_SPEED_CM_S,
@@ -70,7 +71,35 @@ export const HUD_LOCAL = {
   urineVoidsDrawn: 'hud.urine.voids_drawn',
   /** the replay runs past the recorded end, or the session length is not measured */
   sessionClock: 'hud.session.clock',
+  /** the record did not come from the device (a photo, a manual entry, an unknown type) */
+  sessionSource: 'hud.session.source',
 } as const
+
+/**
+ * Where a session record came from, by DerivedSession.type: the device itself, a photo
+ * logged in the app (APP_IMAGE: a Bristol type and a gut score, no device timing), a
+ * manual entry, or a type this version does not recognise. Compared in upper case
+ * against the documented wire values (KNOWN_SESSION_TYPES); the probe's report uses its
+ * own lower-case tokens, which never reach a session.
+ */
+export type SessionSource = 'device' | 'photo' | 'manual' | 'unrecognised'
+
+export function sessionSource(type: unknown): SessionSource {
+  const t = typeof type === 'string' ? type.trim().toUpperCase() : ''
+  if (!(KNOWN_SESSION_TYPES as readonly string[]).includes(t)) return 'unrecognised'
+  return t === 'THRONE_DEVICE' ? 'device' : t === 'APP_IMAGE' ? 'photo' : 'manual'
+}
+
+/**
+ * The hud.session.source value for a record the device did not produce. Nothing observed
+ * the posture of such a visit, so it is always assumed. An unrecognised type is never
+ * echoed: the raw string may be free text (the session metadata panel shows it).
+ */
+export const SESSION_SOURCE_TEXT: Readonly<Record<Exclude<SessionSource, 'device'>, string>> = {
+  photo: 'photo logged in the app (no device timing, size or posture; posture assumed)',
+  manual: 'manual entry (no device measurements; posture assumed)',
+  unrecognised: 'unrecognised record type (shown as other; posture assumed)',
+}
 
 /**
  * How a void's drawn start relates to its delivered timestamp:
@@ -252,6 +281,8 @@ export function buildHud(input: HudInput): HudItem[] {
     items.push(item)
   }
 
+  const source = sessionSource(input.session.type)
+  if (source !== 'device') local(HUD_LOCAL.sessionSource, 'Record source', SESSION_SOURCE_TEXT[source])
   addSessionItems(input, metric)
   if (input.clockUnknown === true) {
     local(
@@ -337,6 +368,10 @@ function addVoidItems(
 
   if (plan.kind === 'unmeasured' || v.event === null) {
     missing(M.urineVolume)
+    // A combined visit (stool and urination) has no volume or flow, but its active time
+    // is still a measurement, and the caption slot spans it (O1).
+    const activeS = numberOf(metrics[M.urineActiveTime]) ?? plan.source.activeS
+    if (finite(activeS) && activeS > 0) show(M.urineActiveTime, formatNumber(activeS))
     addTiming()
     return
   }

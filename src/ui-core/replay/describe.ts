@@ -10,6 +10,7 @@
  * 'modeled'.
  */
 import type { DerivedSession, MetricKind, MetricValue } from '../../contracts/derived.ts'
+import { isStoolSession } from '../../contracts/derived.ts'
 import { M } from '../../contracts/metric-ids.ts'
 import { DEFAULT_SHAPE_FACTOR, EXTRUSION_SPEED_CM_S, STOOL_DENSITY, STOOL_DIAMETER_CM, STOOL_MASS_G, URETHRA_ALPHA } from '../../contracts/models.ts'
 import type { Band } from '../../contracts/models.ts'
@@ -29,7 +30,21 @@ import { realClockMeasured } from '../../skins/shared/scene-info.ts'
  * Its modeled metric values are read for their bands; its voids and stool record, when
  * given, for the measured values a replay cap changed (average flow, paper uses).
  */
-export type DescribeSession = (Pick<DerivedSession, 'metrics'> & Partial<Pick<DerivedSession, 'voids' | 'stool'>>) | null | undefined
+export type DescribeSession =
+  | (Pick<DerivedSession, 'metrics'> & Partial<Pick<DerivedSession, 'voids' | 'stool' | 'hasStool'>>)
+  | null
+  | undefined
+
+/**
+ * The session's stool record when the session counts as a stool (isStoolSession, the rule
+ * the compiler draws by), else null. A record that holds only timing (the zero
+ * active-time.poo row the API sends on nearly every visit) is not a stool, so its fields
+ * never describe one. Paper uses are read from the raw record: they are real either way.
+ */
+function stoolOf(session: DescribeSession): NonNullable<DerivedSession['stool']> | null {
+  if (!session || !session.stool) return null
+  return isStoolSession({ hasStool: session.hasStool === true, stool: session.stool }) ? session.stool : null
+}
 
 export interface ReplayFact {
   label: string
@@ -474,7 +489,7 @@ type BuoyancyClass = (typeof BUOYANCY_CLASSES)[number]
 
 /** The reported buoyancy class: the session record first, else the HUD's measured row. */
 export function reportedBuoyancy(session: DescribeSession, hud: readonly HudItem[] | undefined): BuoyancyClass | null {
-  const own = session?.stool?.buoyancy
+  const own = stoolOf(session)?.buoyancy
   if (typeof own === 'string' && (BUOYANCY_CLASSES as readonly string[]).includes(own)) return own as BuoyancyClass
   const row = (hud ?? []).find((h) => !!h && h.id === M.stoolBuoyancy && h.kind === 'measured')
   const v = typeof row?.value === 'string' ? row.value.trim().toLowerCase() : ''
@@ -547,7 +562,7 @@ function describeStool(
   // length = 4 V / (pi d^2), as the compiler computes it: band from the volume and diameter bands
   const usable = (mv: MetricValue | undefined): MetricValue | undefined =>
     mv !== undefined && (finite(mv.v) || bandOf(mv) !== null) ? mv : undefined
-  const looseReason = looseStoolLengthReason({ metrics, stool: session?.stool ?? null })
+  const looseReason = looseStoolLengthReason({ metrics, stool: stoolOf(session) })
   const lengthMv =
     usable(metrics[M.stoolLength]) ??
     (volumeMv && dBand && dBand.lo > 0 && finite(volumeMv.lo) && finite(volumeMv.hi)
@@ -739,7 +754,7 @@ export function describeEvents(
   const clockKnown = script.realDurationS === undefined
     ? !(script.hud ?? []).some((h) => !!h && h.id === 'hud.session.clock' && typeof h.value === 'string' && /^\s*not measured/i.test(h.value))
     : realClockMeasured({ hud: script.hud ?? [], realDurationS: script.realDurationS })
-  const ttf = session?.stool?.timeToFirstS
+  const ttf = stoolOf(session)?.timeToFirstS
   const placementModeled = (ev: ScriptEvent, realT0: number): boolean => {
     if (!clockKnown) return true
     switch (ev.kind) {

@@ -160,7 +160,9 @@ export function buildPlaygroundSession(rawInputs: Partial<PlaygroundInputs>): De
     localHour: 12,
     durationS,
     totalSessionS: null,
-    type: 'PLAYGROUND',
+    // a what-if of a device visit: drawn as the device's would be (no record-source label);
+    // FlushScript.inputSource 'made-up' labels every readout as a typed input instead
+    type: 'THRONE_DEVICE',
     hasStool: inputs.stool,
     hasUrination: hasUrine,
     tags: ['what-if'],

@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { DerivedSession } from '../contracts/derived.ts'
+import { isStoolSession } from '../contracts/derived.ts'
 import type { FlushScript } from '../contracts/script.ts'
 import { makeRng, realTimeAt } from '../contracts/emission.ts'
 import { compile } from './compile.ts'
-import { FLUSH_S, OUTRO_S } from './constants.ts'
+import { CAPTION_VOLUME_NOT_MEASURED, FLUSH_S, OUTRO_S } from './constants.ts'
 import { integrateCurve } from './flow.ts'
 import { hostileSession, makeContext, randomSession } from './testing.ts'
 import { validateScript } from './validate.ts'
@@ -109,8 +110,13 @@ describe('fuzz: 300 seeded random-but-plausible sessions', () => {
     const durations = scripts.map((s) => s.durationS).sort((a, b) => a - b)
     expect(durations[Math.floor(durations.length / 2)]!).toBeLessThan(60)
     scripts.forEach((script) => {
+      // A void without a volume holds its caption slot for its measured active time (O1):
+      // real elapsed time at slope 1, like a physical event.
       const physicalS = script.events.reduce(
-        (sum, e) => (e.kind === 'urine' || e.kind === 'stool' ? sum + (e.t1 - e.t0) : sum),
+        (sum, e) =>
+          e.kind === 'urine' || e.kind === 'stool' || (e.kind === 'caption' && e.text === CAPTION_VOLUME_NOT_MEASURED)
+            ? sum + (e.t1 - e.t0)
+            : sum,
         0,
       )
       // Everything that is not a physical event is bounded: intro, compressed waits, wrap-up, flush, outro.
@@ -150,7 +156,8 @@ describe('fuzz: 2000 seeded hostile sessions', () => {
       expect(script.events.filter((e) => e.kind === 'urine').map((e) => e.voidIndex)).toEqual(
         usable.map((v) => v.index),
       )
-      if (session.stool === null) expect(script.events.some((e) => e.kind === 'stool')).toBe(false)
+      // only a session that counts as a stool is drawn with one (H1)
+      if (!isStoolSession(session)) expect(script.events.some((e) => e.kind === 'stool')).toBe(false)
     })
   })
 })

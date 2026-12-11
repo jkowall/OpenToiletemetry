@@ -47,6 +47,7 @@
  */
 import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions'
 import type { DerivedDataset, MetricDef, MetricKind, MetricValue } from '../contracts/derived.ts'
+import { KNOWN_SESSION_TYPES } from '../contracts/throne.ts'
 import type { OtlpExportMetricsServiceRequest, OtlpKeyValue, OtlpMetric, OtlpNumberDataPoint } from './types.ts'
 
 /** Attribute keys. All custom keys share the project namespace `otm.`. */
@@ -106,11 +107,11 @@ const bool = (key: string, value: boolean): OtlpKeyValue => ({ key, value: { boo
  * Session types the Throne API documents today. Any other string is reported as 'other',
  * so an unexpected or free-text value can never reach the backend or blow up cardinality.
  */
-const KNOWN_SESSION_TYPES = new Set(['THRONE_DEVICE', 'APP_IMAGE', 'MANUAL'])
+const KNOWN_TYPES: ReadonlySet<string> = new Set(KNOWN_SESSION_TYPES)
 
 /** otm.session.type attribute value: a known type, else 'other'. */
 export function sessionTypeAttr(type: unknown): string {
-  return typeof type === 'string' && KNOWN_SESSION_TYPES.has(type) ? type : 'other'
+  return typeof type === 'string' && KNOWN_TYPES.has(type) ? type : 'other'
 }
 
 /** Bristol class 1..7 as an integer, else null (never a free-form number). */

@@ -13,6 +13,13 @@ export const THRONE_API_PREFIX = '/personal/v1'
 /** Known values today. Treat any other string as an unknown type, never throw. */
 export type ThroneSessionType = 'THRONE_DEVICE' | 'APP_IMAGE' | 'MANUAL'
 
+/**
+ * The session types the API documents, as they arrive on the wire (upper case). The
+ * real-account probe also met an undocumented value: any other string is an unknown
+ * type, which a consumer reports as such and never echoes (it may be free text).
+ */
+export const KNOWN_SESSION_TYPES: readonly ThroneSessionType[] = ['THRONE_DEVICE', 'APP_IMAGE', 'MANUAL']
+
 export interface ThroneMe {
   id: string
   firstName?: string

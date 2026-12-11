@@ -92,7 +92,11 @@ export const LOBE_FRACTIONS: Readonly<Record<2 | 3, readonly number[]>> = {
 export const CURVE_SAMPLES = 81
 export const LOBE_SAMPLES = 41
 
-/** How long the 'volume not measured' caption holds the urine slot, seconds. */
+/**
+ * How long the 'volume not measured' caption holds the urine slot, seconds, when the void
+ * has no measured active time. With one, the slot spans the active time instead, bounded
+ * below by this and above by MAX_VOID_DRAWN_S.
+ */
 export const UNMEASURED_VOID_CAPTION_S = 3
 
 /**
@@ -142,6 +146,17 @@ export const CAPTION_VOLUME_NOT_MEASURED = 'Urination detected, volume not measu
 export const CAPTION_TIMING_NOT_MEASURED = 'Urination timing not measured (modeled placement)'
 export const CAPTION_TIMING_AS_END = 'Urination timing modeled (timestamp read as the end of the void)'
 export const CAPTION_TIMING_FITTED = 'Urination timing modeled (placed to fit the session)'
+
+/**
+ * Caption at the first event of a record the device did not produce (hud.ts
+ * sessionSource). The event structure stays the same; the caption says what it rests on.
+ * An unrecognised type is never echoed.
+ */
+export const SOURCE_CAPTION: Readonly<Record<'photo' | 'manual' | 'unrecognised', string>> = {
+  photo: 'Logged from a photo in the app: no device timing or sizes; the replay is illustrative',
+  manual: 'Manual entry: no device measurements; the replay is illustrative',
+  unrecognised: 'Unrecognised record type: timing and sizes are modeled where not reported',
+}
 
 /**
  * The replay disclaimer burned into every frame: what a replay is, and the non-affiliation

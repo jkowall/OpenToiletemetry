@@ -11,14 +11,22 @@
  * ELIGIBILITY (normative; never invent a physical event the data does not support):
  *  - One UrineEvent per VoidRecord with volumeMl > 0. A void with no volume produces NO
  *    urine event; instead a CaptionEvent ('Urination detected, volume not measured') and
- *    a HudItem with value 'not measured'.
+ *    a HudItem with value 'not measured'. That caption's slot spans the void's measured
+ *    active time when there is one (bounded to 3 s .. 120 s; a combined visit, where the
+ *    device reports no volume or flow, keeps its measured active time), else 3 s.
+ *  - A void is drawn only when it carries urination evidence: the session's hasUrination,
+ *    a urine.volume row (VoidRecord.t), or a positive volume, flow, osmolality or active
+ *    time, or a valid colour (derive's VOID CONSTRUCTION rule). A zero active-time.pee
+ *    row alone is no evidence.
  *  - Urine duration is ALWAYS T = V / Qavg, so the curve integrates to V by construction.
  *    With flowAvailable, Qavg and Qmax are the device values. Without, Qavg = V / activeS
  *    when activeS > 0, else a default of 12 mL/s, and Qmax = Qavg / DEFAULT_SHAPE_FACTOR;
  *    flowMeasured is then false. If activeS > T the difference becomes pauses that split
  *    the curve into lobes (the event's t1 - t0 then exceeds T; rate is 0 in the pauses).
  *  - The reconstructed curve is ALWAYS kind 'modeled', even when its inputs are measured.
- *  - One StoolEvent per evacuation when session.stool is non-null: count =
+ *  - One StoolEvent per evacuation when the session counts as a stool under
+ *    isStoolSession (src/contracts/derived.ts); a StoolRecord that holds only timing or
+ *    paper counts draws no stool and no wrap-up caption (paper events stay). Count =
  *    stool.evacuations if >= 1, else 1. A null Bristol is drawn as DEFAULT_BRISTOL with
  *    bristolAssumed = true and a HudItem 'unknown (drawn as type 4)'. Missing size
  *    classes use 'medium' with sizeAssumed = true.
@@ -212,6 +220,12 @@ export type CompileFn = (session: DerivedSession, ctx: CompileContext) => FlushS
  *    run up to 9 s of sim time so paper events stay readable.
  *  - Unknown buoyancy is drawn as sinking and sized with STOOL_DENSITY.mixed.
  *  - HudItem values that are text ("not measured") carry an empty unit.
+ *  - MANUAL and APP_IMAGE sessions keep the same event structure (stool events, one
+ *    flush); there is no static replay mode. A record the device did not produce (DerivedSession.type APP_IMAGE, MANUAL, or a type this version
+ *    does not recognise, compared in upper case) gets a modeled HUD item
+ *    hud.session.source ('Record source') and a caption at its first physical event that
+ *    name the source; an unrecognised type is never echoed. With posture 'auto' such a
+ *    session is drawn seated and the source item says the posture is assumed.
  */
 
 /**
@@ -226,7 +240,8 @@ export type CompileFn = (session: DerivedSession, ctx: CompileContext) => FlushS
  *  - Local HUD ids in use: hud.urine.flow_curve, hud.urine.color, hud.urine.timing,
  *    hud.urine.peak_drawn, hud.urine.replay_length, hud.stool.timing, hud.stool.pieces,
  *    hud.stool.replay_speed, hud.stool.evacuations_drawn, hud.stool.paper_drawn,
- *    hud.session.clock. Consumers render unknown HUD ids generically with their kind.
+ *    hud.session.clock, hud.session.source. Consumers render unknown HUD ids generically
+ *    with their kind.
  *  - CompileContext has no inputSource: a caller that compiles made-up inputs sets
  *    FlushScript.inputSource = 'made-up' on the result.
  */

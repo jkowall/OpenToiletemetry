@@ -27,6 +27,7 @@
  * drawn relative to the numbers on screen, a modeled HUD item says so.
  */
 import type { DerivedSession, VoidRecord } from '../contracts/derived.ts'
+import { isStoolSession } from '../contracts/derived.ts'
 import type {
   CaptionEvent,
   CompileFn,
@@ -47,13 +48,14 @@ import {
   CAPTION_TIMING_NOT_MEASURED,
   CAPTION_VOLUME_NOT_MEASURED,
   DISCLAIMER,
+  SOURCE_CAPTION,
   MAX_PAPER_EVENTS,
   MAX_VOIDS_DRAWN,
   MODELED_STOOL_LEAD_S,
   TIMING_CAPTION_S,
   VOID_TIMING_TOLERANCE_S,
 } from './constants.ts'
-import { buildHud, measuredWrapUpS, stoolWrapUpCaption } from './hud.ts'
+import { buildHud, measuredWrapUpS, sessionSource, stoolWrapUpCaption } from './hud.ts'
 import type { HudStool, HudVoid, VoidTiming } from './hud.ts'
 import { buildTimeMap, fitLane } from './layout.ts'
 import type { RealSpan } from './layout.ts'
@@ -71,15 +73,24 @@ function positiveOr(x: unknown, fallback: number): number {
 
 /**
  * Posture for a session. Explicit settings win; 'auto' (and any unknown value) resolves
- * as documented on Settings.posture: seated when the session has stool; otherwise
- * standing when any void has flowAvailable; otherwise seated.
+ * as documented on Settings.posture:
+ *  - seated when the session counts as a stool under isStoolSession (a record that holds
+ *    only timing, such as the zero active-time.poo row the API sends on nearly every
+ *    visit, is not a stool);
+ *  - seated when the record did not come from the device (a photo, a manual entry or an
+ *    unrecognised type): nothing observed the posture, so the fallback is assumed and the
+ *    HUD's record-source item says so;
+ *  - otherwise standing when any void has flowAvailable, since the device reports flow on
+ *    pee-only visits only;
+ *  - otherwise seated.
  */
 export function resolvePosture(
-  session: Pick<DerivedSession, 'hasStool' | 'stool' | 'voids'>,
+  session: Pick<DerivedSession, 'hasStool' | 'stool' | 'voids'> & Partial<Pick<DerivedSession, 'type'>>,
   setting: DatasetSettings['posture'],
 ): Posture {
   if (setting === 'standing' || setting === 'seated') return setting
-  if (session.hasStool || session.stool != null) return 'seated'
+  if (isStoolSession(session)) return 'seated'
+  if (session.type !== undefined && sessionSource(session.type) !== 'device') return 'seated'
   return (session.voids ?? []).some((v) => v.flowAvailable) ? 'standing' : 'seated'
 }
 
@@ -195,9 +206,37 @@ const TIMING_CAPTION: Readonly<Record<Exclude<VoidTiming, 'delivered'>, string>>
   fitted: CAPTION_TIMING_FITTED,
 }
 
-/** The voids drawn, in index order: at most MAX_VOIDS_DRAWN of them (the first ones). */
-function drawnVoids(session: DerivedSession): VoidRecord[] {
-  return [...(session.voids ?? [])].sort((a, b) => a.index - b.index).slice(0, MAX_VOIDS_DRAWN)
+function positive(x: unknown): boolean {
+  return finite(x) && x > 0
+}
+
+const HEX_RE = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * Whether a void carries evidence of a urination, by the rule derive applies (VOID
+ * CONSTRUCTION in src/contracts/derived.ts): the session is flagged hasUrination, or the
+ * void has a urine.volume row (a timestamp), or any urine value that passes its rule (a
+ * positive volume, flow or osmolality, a valid colour) or a positive active time. Derive
+ * already builds no void without such evidence; this guard keeps a dataset written
+ * before that rule (zero active-time.pee rows counted as voids) from drawing a phantom
+ * "Urination detected" caption.
+ */
+function hasVoidEvidence(session: Pick<DerivedSession, 'hasUrination'>, v: VoidRecord): boolean {
+  return (
+    session.hasUrination === true ||
+    typeof v.t === 'string' ||
+    positive(v.volumeMl) ||
+    positive(v.qAvgMlS) ||
+    positive(v.qMaxMlS) ||
+    positive(v.osmolality) ||
+    positive(v.activeS) ||
+    (typeof v.colorHex === 'string' && HEX_RE.test(v.colorHex))
+  )
+}
+
+/** The session's voids that carry urination evidence (hasVoidEvidence), in index order. */
+function evidencedVoids(session: DerivedSession): VoidRecord[] {
+  return [...(session.voids ?? [])].filter((v) => hasVoidEvidence(session, v)).sort((a, b) => a.index - b.index)
 }
 
 function planVoids(voids: readonly VoidRecord[], limitS: number): VoidPlan[] {
@@ -210,6 +249,7 @@ function planVoids(voids: readonly VoidRecord[], limitS: number): VoidPlan[] {
 }
 
 function paperCount(session: DerivedSession): number {
+  // Paper use is real even in a session without a stool, so it is not gated on one.
   const wads = session.stool?.tpWads
   return finite(wads) && wads >= 1 ? Math.min(Math.floor(wads), MAX_PAPER_EVENTS) : 0
 }
@@ -247,8 +287,10 @@ export const compile: CompileFn = (session, ctx) => {
   const bodyMassKg = positiveOr(ctx.settings.bodyMassKg, DEFAULT_SETTINGS.bodyMassKg)
   const exitArea = exitAreaMm2(bodyMassKg)
 
-  // 1 + 2: plan and place on the real clock.
-  const voids = drawnVoids(session)
+  // 1 + 2: plan and place on the real clock. At most MAX_VOIDS_DRAWN voids are drawn
+  // (the first ones by index), and only those with urination evidence.
+  const reportedVoids = evidencedVoids(session)
+  const voids = reportedVoids.slice(0, MAX_VOIDS_DRAWN)
   const voidPlans = planVoids(voids, limitS)
   const voidPlacements = placeVoids(session, voidPlans, limitS)
   const voidStartsS = voidPlacements.map((placement) => placement.startS)
@@ -257,7 +299,9 @@ export const compile: CompileFn = (session, ctx) => {
     0,
   )
 
-  const stoolRecord = session.stool ?? null
+  // Only a session that counts as a stool is drawn with one (isStoolSession). A record
+  // that holds only timing or paper counts is not a stool: no extrusion, no wrap-up.
+  const stoolRecord = isStoolSession(session) ? (session.stool ?? null) : null
   const stoolModel = stoolRecord === null ? null : modelStool(stoolRecord)
   const stoolTiming =
     stoolRecord === null || stoolModel === null
@@ -343,6 +387,20 @@ export const compile: CompileFn = (session, ctx) => {
   }
   entries.push({ ev: { kind: 'flush', t: map.flushS }, source: 0 })
 
+  // A record the device did not produce (a photo, a manual entry, an unrecognised type)
+  // keeps the event structure; a caption at the first physical event says where it came
+  // from, and the HUD's record-source item repeats it for the whole replay.
+  const source = sessionSource(session.type)
+  if (source !== 'device') {
+    const firstT0 = entries.reduce(
+      (min, { ev }) => (ev.kind === 'urine' || ev.kind === 'stool' ? Math.min(min, ev.t0) : ev.kind === 'paper' ? Math.min(min, ev.t) : min),
+      Infinity,
+    )
+    const t0 = Number.isFinite(firstT0) ? firstT0 : 0
+    const t1 = Math.min(t0 + TIMING_CAPTION_S, map.durationS)
+    if (t1 > t0) addCaption({ kind: 'caption', t0, t1, text: SOURCE_CAPTION[source] })
+  }
+
   const script: FlushScript = {
     version: 1,
     sessionId: session.id,
@@ -363,7 +421,7 @@ export const compile: CompileFn = (session, ctx) => {
       flushS: map.flushS,
       clockHeld: map.clockHeld,
       clockUnknown: recordedS === null,
-      voidsReported: (session.voids ?? []).length,
+      voidsReported: reportedVoids.length,
     }),
     disclaimer: DISCLAIMER,
     demo: ctx.demo,

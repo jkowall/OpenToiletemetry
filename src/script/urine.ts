@@ -100,8 +100,17 @@ function lobeCount(activeS: number | null, flowTimeS: number): 1 | 2 | 3 {
   return 1
 }
 
+/**
+ * A void without a volume (a combined visit: the device reports no volume or flow when
+ * stool is present) is a caption, never a stream. Its slot spans the measured active
+ * time when there is one (bounded to [UNMEASURED_VOID_CAPTION_S, MAX_VOID_DRAWN_S]), so
+ * the replay keeps the one void quantity the device measured; otherwise a fixed slot.
+ */
 function unmeasured(v: VoidRecord): UnmeasuredVoidPlan {
-  return { kind: 'unmeasured', source: v, durationS: UNMEASURED_VOID_CAPTION_S }
+  const durationS = isPositive(v.activeS)
+    ? Math.min(Math.max(v.activeS, UNMEASURED_VOID_CAPTION_S), MAX_VOID_DRAWN_S)
+    : UNMEASURED_VOID_CAPTION_S
+  return { kind: 'unmeasured', source: v, durationS }
 }
 
 export function planVoid(v: VoidRecord): VoidPlan {
