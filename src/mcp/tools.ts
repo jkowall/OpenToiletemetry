@@ -687,6 +687,9 @@ export function getDaily(ds: DerivedDataset, raw: unknown): Record<string, unkno
         if (row.kind === undefined) row.kind = 'modeled'
         row.reason = 'a value of this metric on this day is modeled and is not trended; see get_overview or get_session'
       } else if (mv?.v === null && mv.reason) row.reason = mv.reason
+      // the day value's own note travels with it (for the time on the toilet: how many
+      // photo or manual entries were left out, so the total is never read as complete)
+      if (row.v !== null && row.v !== undefined && typeof mv?.src === 'string' && mv.src !== '') row.src = mv.src
       return row
     })
   const truncated = rows.length > MAX_DAILY_ROWS
