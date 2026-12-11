@@ -236,7 +236,9 @@ export interface DerivedSession {
    * Non-null when hasStool is true or the session carries positive stool input: a valid
    * Bristol type, a valid poo.volume / poo.diameter / poo.buoyancy class, a non-empty user
    * entry, or a stool timing or count (active-time.poo, poo.time-to-first-evacuation, a
-   * bathroomHabits field or bathroom-habits series) whose value is above 0. A zero row or
+   * bathroomHabits field or bathroom-habits series) whose value is above 0. A paper count
+   * above 0 (totalTpWads) also keeps the record so the replay keeps the recorded paper
+   * events; paper alone is not a stool. A zero row or
    * an empty JSON array does not create it (the API sends active-time.poo = '0' on nearly
    * every device visit). Whether the session COUNTS as a stool is isStoolSession: a record
    * that holds only timing is not a stool, and no consumer draws or counts it as one.

@@ -375,6 +375,21 @@ describe('presence evidence on real-shaped sessions (F5, F11, F12)', () => {
     expect(Object.keys(s.rawSeries).sort()).toEqual(['active-time.pee', 'active-time.poo', 'active-time.total'])
   })
 
+  it('a positive paper count keeps the record (paper events survive) but is not a stool', () => {
+    const raw = realNeither()
+    raw.bathroomHabits = { ...raw.bathroomHabits!, totalTpWads: '3' }
+    const s = real(raw)
+    expect(s.stool).not.toBeNull()
+    expect(s.stool!.tpWads).toBe(3)
+    expect(isStoolSession(s)).toBe(false)
+    expect(s.metrics[M.stoolTpWads]!.v).toBe(3)
+    expect(s.metrics[M.stoolActiveTime]).toEqual({ v: null, reason: 'no stool in this session' })
+    // a zero paper count is not input
+    const zero = realNeither()
+    zero.bathroomHabits = { ...zero.bathroomHabits!, totalTpWads: '0' }
+    expect(real(zero).stool).toBeNull()
+  })
+
   it('a stool-only visit with active-time.pee 0 has no void; its active time is the stool time', () => {
     const s = norm({
       hasStool: true,

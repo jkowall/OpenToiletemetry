@@ -202,6 +202,22 @@ describe('get_session', () => {
     const both = (getSession(ds, { id: ds.sessions[0]!.id }) as Obj).session.voids[0]
     expect([both.flowAvailable, both.avgFlowAvailable]).toEqual([true, true])
   })
+  it('derives avgFlowAvailable for a file written before the field existed, never contradicting flowAvailable', () => {
+    const s = structuredClone(ds)
+    const pair = s.sessions[0]!.voids[0]! as Partial<typeof ds.sessions[0]['voids'][0]>
+    delete pair.avgFlowAvailable
+    const v = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([v.flowAvailable, v.avgFlowAvailable]).toEqual([true, true])
+    Object.assign(pair, { qMaxMlS: null, flowAvailable: false })
+    const avgOnly = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect([avgOnly.flowAvailable, avgOnly.avgFlowAvailable]).toEqual([false, true])
+    Object.assign(pair, { qAvgMlS: null })
+    const none = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0]
+    expect(none.avgFlowAvailable).toBe(false)
+    // an explicit flag is kept as supplied
+    Object.assign(pair, { qAvgMlS: 9, avgFlowAvailable: false })
+    expect((getSession(s, { id: s.sessions[0]!.id }) as Obj).session.voids[0].avgFlowAvailable).toBe(false)
+  })
   it('a modeled value with no band still states kind and null band; null values keep reason', () => {
     const s = structuredClone(ds)
     s.sessions[0]!.voids[0]!.metrics['urine.exit_velocity.peak'] = { v: null, reason: 'no flow' }

@@ -887,7 +887,14 @@ function formatVoid(ds: DerivedDataset, v: VoidRecord, sessionId: string, positi
     // the pair (average and peak), and the average alone (F2: about 18% of real flow
     // voids have an average without a peak, and their average is still measured)
     flowAvailable: v.flowAvailable,
-    avgFlowAvailable: v.avgFlowAvailable === true,
+    // a file written before the field existed carries no avgFlowAvailable: apply the rule
+    // derive uses (the pair, or a positive average with no peak), as the dashboard does
+    // (src/ui-core/lib/data.ts), so the two flags never contradict each other
+    avgFlowAvailable:
+      typeof v.avgFlowAvailable === 'boolean'
+        ? v.avgFlowAvailable
+        : v.flowAvailable === true ||
+          (!Number.isFinite(v.qMaxMlS) && typeof v.qAvgMlS === 'number' && Number.isFinite(v.qAvgMlS) && v.qAvgMlS > 0),
     metrics: formatMetrics(ds, v.metrics),
   }
 }

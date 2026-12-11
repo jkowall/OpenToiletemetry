@@ -643,7 +643,8 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
   // flag, a valid Bristol type or class, a user entry, or a timing or count above 0. A zero
   // row or an empty JSON array is not input. Whether the session COUNTS as a stool is
   // decided by the single presence rule, isStoolSession; a record that holds only timing
-  // is not a stool.
+  // is not a stool. A positive paper count also keeps the record, so the replay and HUD
+  // keep the recorded paper events, but it is not stool evidence (isStoolSession ignores it).
   const userFeatures = textRows(table, S.userStoolFeatures)
   const userSymptoms = textRows(table, S.userSymptoms)
   const hasStoolData =
@@ -654,7 +655,8 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
     facts.buoyancy.value !== null ||
     STOOL_TEXT_SERIES.some((s) => textRows(table, s).length > 0) ||
     STOOL_TIMING_SERIES.some((s) => anyPositiveRow(table, s)) ||
-    STOOL_TIMING_HABITS.some(([field, parse]) => isPositive(habitFact(habits, field, parse)))
+    STOOL_TIMING_HABITS.some(([field, parse]) => isPositive(habitFact(habits, field, parse))) ||
+    isPositive(facts.tpWads)
 
   const stool: StoolRecord | null = hasStoolData
     ? {
