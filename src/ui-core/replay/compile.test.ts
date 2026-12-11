@@ -23,10 +23,10 @@ describe('compileForDataset on the demo dataset', () => {
       expect(describeEvents(out.script)).toHaveLength(out.script.events.length)
       if (isReplayable(out.script)) replayable++
     }
-    // a session has something to draw when it has stool or a void with a volume; a device
-    // visit with neither activity (F5, about 13% of the demo) and a volume-less manual entry
-    // do not
-    const drawable = ds.sessions.filter((s) => isStoolSession(s) || s.voids.some((v) => v.volumeMl !== null)).length
+    // a session has something to draw when it has stool or a void (a void without a usable
+    // volume is drawn as a modeled stream); a device visit with neither activity (F5, about
+    // 13% of the demo) and an entry without either do not
+    const drawable = ds.sessions.filter((s) => isStoolSession(s) || s.voids.length > 0).length
     expect(replayable).toBe(drawable)
     expect(replayable).toBeGreaterThan(ds.sessions.length * 0.8)
     expect(replayable).toBeLessThan(ds.sessions.length)

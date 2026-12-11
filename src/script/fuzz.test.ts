@@ -65,16 +65,24 @@ describe('fuzz: 300 seeded random-but-plausible sessions', () => {
     })
   })
 
-  it('never invents a physical event: one urine event per void with a volume, one stool event per evacuation', () => {
+  it('never invents a physical event: one urine event per void (modeled without a volume), one stool event per evacuation', () => {
     sessions.forEach((session, i) => {
       const script = scripts[i]!
-      const voidsWithVolume = session.voids.filter((v) => v.volumeMl !== null && v.volumeMl > 0)
       const urine = script.events.filter((e) => e.kind === 'urine')
-      expect(urine.map((e) => e.voidIndex)).toEqual(voidsWithVolume.map((v) => v.index))
+      // every void here carries urination evidence; one without a volume is a modeled stream
+      expect(urine.map((e) => e.voidIndex)).toEqual(session.voids.map((v) => v.index))
       urine.forEach((e, k) => {
-        const v = voidsWithVolume[k]!
+        const v = session.voids[k]!
+        if (v.volumeMl === null || !(v.volumeMl > 0)) {
+          expect(e.volumeMeasured).toBe(false)
+          expect(e.flowMeasured).toBe(false)
+          expect(e.avgFlowSource).toBe('default')
+          expect(Math.abs(integrateCurve(e.curve) - e.volumeMl) / e.volumeMl).toBeLessThan(0.01)
+          return
+        }
+        expect(e.volumeMeasured).toBeUndefined()
         expect(e.volumeMl).toBe(v.volumeMl)
-        expect(Math.abs(integrateCurve(e.curve) - v.volumeMl!) / v.volumeMl!).toBeLessThan(0.01)
+        expect(Math.abs(integrateCurve(e.curve) - v.volumeMl) / v.volumeMl).toBeLessThan(0.01)
         expect(e.flowMeasured).toBe(v.flowAvailable)
       })
       const expectedStools =
@@ -110,8 +118,9 @@ describe('fuzz: 300 seeded random-but-plausible sessions', () => {
     const durations = scripts.map((s) => s.durationS).sort((a, b) => a - b)
     expect(durations[Math.floor(durations.length / 2)]!).toBeLessThan(60)
     scripts.forEach((script) => {
-      // A void without a volume holds its caption slot for its measured active time (O1):
-      // real elapsed time at slope 1, like a physical event.
+      // A void without a volume is a modeled stream (a urine event); only the caption-only
+      // fallback for values no curve can carry holds a caption slot, at slope 1 like a
+      // physical event.
       const physicalS = script.events.reduce(
         (sum, e) =>
           e.kind === 'urine' || e.kind === 'stool' || (e.kind === 'caption' && e.text === CAPTION_VOLUME_NOT_MEASURED)
@@ -147,15 +156,21 @@ describe('fuzz: 2000 seeded hostile sessions', () => {
     expect(failures).toEqual([])
   })
 
-  it('still never invents a urine event for a void without a usable volume', () => {
+  it('draws a void without a usable volume only as a modeled stream, never as a measured one', () => {
     sessions.forEach((session) => {
       const script = compile(session, makeContext())
-      const usable = session.voids.filter(
-        (v) => typeof v.volumeMl === 'number' && Number.isFinite(v.volumeMl) && v.volumeMl > 0,
+      const usable = (v: (typeof session.voids)[number]): boolean =>
+        typeof v.volumeMl === 'number' && Number.isFinite(v.volumeMl) && v.volumeMl > 0
+      const urine = script.events.filter((e) => e.kind === 'urine')
+      // every void without a usable volume is a modeled stream ...
+      expect(urine.filter((e) => e.volumeMeasured === false).map((e) => e.voidIndex)).toEqual(
+        session.voids.filter((v) => !usable(v)).map((v) => v.index),
       )
-      expect(script.events.filter((e) => e.kind === 'urine').map((e) => e.voidIndex)).toEqual(
-        usable.map((v) => v.index),
-      )
+      // ... and a stream drawn as measured always has a usable volume (extreme values fall
+      // back to a caption, so a measured void may be missing, never invented)
+      for (const e of urine.filter((x) => x.volumeMeasured !== false)) {
+        expect(usable(session.voids.find((v) => v.index === e.voidIndex)!)).toBe(true)
+      }
       // only a session that counts as a stool is drawn with one (H1)
       if (!isStoolSession(session)) expect(script.events.some((e) => e.kind === 'stool')).toBe(false)
     })

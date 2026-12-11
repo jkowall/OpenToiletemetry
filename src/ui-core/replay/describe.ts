@@ -433,7 +433,41 @@ function measuredAvgFlow(ev: UrineEvent, session: DescribeSession, hud: readonly
   return hudNumber(hud, M.urineFlowAvg, ev.t0, ev.t1)
 }
 
+/** Volume fact of a void drawn as a modeled stream: no number, no badge. */
+export const VOLUME_STREAM_MODELED_TEXT = 'not measured (stream modeled)'
+
+/** Note under a void drawn as a modeled stream (UrineEvent.volumeMeasured false). */
+export const MODELED_STREAM_NOTE =
+  'The device did not measure the volume or flow of this urination, so the whole stream is modeled from a default flow. Only values labelled measured, such as the colour, come from the device.'
+
+/**
+ * Note under a modeled stream whose device flow is measured but not drawn (a volume derive
+ * rejected beside a measured flow): the flow is a measurement, so it is not called missing.
+ */
+export const MODELED_STREAM_FLOW_MEASURED_NOTE =
+  'The device did not measure the volume of this urination, so the whole stream is modeled from a default flow. Its measured flow is listed but not drawn, because without a volume it cannot be checked. Only values labelled measured come from the device.'
+
+/** Label of the measured average flow of a modeled stream, which the stream does not draw. */
+export const MODELED_STREAM_MEASURED_AVG_LABEL = 'Average flow (measured, not drawn without a volume)'
+
+/**
+ * The device's usable average flow of a void drawn as a modeled stream: the HUD's
+ * measured readout over the event, else the session's void when derive marked its
+ * average usable. null when the device reported none (a combined visit).
+ */
+function modeledStreamDeviceAvg(ev: UrineEvent, session: DescribeSession, hud: readonly HudItem[] | undefined): number | null {
+  const fromHud = hudNumber(hud, M.urineFlowAvg, ev.t0, ev.t1)
+  if (fromHud !== null && fromHud > 0) return fromHud
+  const v = (session?.voids ?? []).find((x) => x && x.index === ev.voidIndex)
+  if (v && v.avgFlowAvailable === true && finite(v.qAvgMlS) && v.qAvgMlS > 0) return v.qAvgMlS
+  return null
+}
+
 function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly HudItem[]): Pick<ReplayItem, 'title' | 'facts' | 'note'> {
+  // a void without a usable volume, drawn as a modeled stream (absent: an older script, measured)
+  const volumeModeled = ev.volumeMeasured === false
+  // a modeled stream beside a measured device flow (a rejected volume): the flow stays a measurement
+  const modeledDeviceAvg = volumeModeled ? modeledStreamDeviceAvg(ev, session, hud) : null
   const flowS = flowingSeconds(ev)
   const peak = ev.curve.reduce((m, p) => (p.q > m ? p.q : m), 0)
   const avg = flowS > 0 ? ev.volumeMl / flowS : 0
@@ -480,7 +514,11 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
             value: `${fmtNum(flowS, 1)} s${noBandSuffix(
               drawnFaster
                 ? CAPPED_DRAWING_REASON
-                : ev.avgFlowSource === 'active-time'
+                : volumeModeled
+                  ? modeledDeviceAvg !== null
+                    ? 'a modeled stream; the device did not report the volume or the flow time'
+                    : 'a modeled stream; the device did not report the volume, the flow or the flow time'
+                  : ev.avgFlowSource === 'active-time'
                   ? 'the stream is drawn over the measured active time; the device did not report the flow time'
                   : 'drawn from an assumed default flow; the device did not report the flow time',
             )}`,
@@ -493,8 +531,15 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
       ? [{ label: 'Timing (modeled)', value: URINE_TIMING_TEXT[timing], kind: 'modeled' }]
       : []
   const facts: ReplayFact[] = [
-    { label: 'Volume', value: `${fmtNum(ev.volumeMl, 0)} mL`, kind: 'measured', id: M.urineVolume },
-    ...avgFlowFacts(ev, avg, measuredAvg, drawnFaster),
+    volumeModeled
+      ? { label: 'Volume', value: VOLUME_STREAM_MODELED_TEXT, kind: 'derived', unavailable: true, id: M.urineVolume }
+      : { label: 'Volume', value: `${fmtNum(ev.volumeMl, 0)} mL`, kind: 'measured', id: M.urineVolume },
+    ...(modeledDeviceAvg !== null
+      ? [
+          ...avgFlowFacts(ev, avg, measuredAvg, drawnFaster).filter((f) => !f.unavailable),
+          { label: MODELED_STREAM_MEASURED_AVG_LABEL, value: `${fmtNum(modeledDeviceAvg, 1)} mL/s`, kind: 'measured' as const, id: M.urineFlowAvg },
+        ]
+      : avgFlowFacts(ev, avg, measuredAvg, drawnFaster)),
     ...peakFacts,
     ...flowTimeFacts,
     { label: 'Peak of the drawn curve', value: `${fmtNum(peak, 1)} mL/s${noBandSuffix(peakReason)}`, kind: 'modeled' },
@@ -510,7 +555,13 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   return {
     title: `Urination ${ev.voidIndex + 1}`,
     facts,
-    note: gapped ? DRAWN_WITH_GAP_NOTE : 'The curve shape is a reconstruction that honours the measured volume.',
+    note: volumeModeled
+      ? modeledDeviceAvg !== null
+        ? MODELED_STREAM_FLOW_MEASURED_NOTE
+        : MODELED_STREAM_NOTE
+      : gapped
+        ? DRAWN_WITH_GAP_NOTE
+        : 'The curve shape is a reconstruction that honours the measured volume.',
   }
 }
 

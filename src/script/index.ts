@@ -23,7 +23,11 @@
  *    never read as 0: the real clock is built from the events alone and the HUD labels
  *    it as not measured (hud.session.clock);
  *  - every UrineEvent carries `timing` (how it was placed) and `avgFlowSource` (where
- *    its average flow came from).
+ *    its average flow came from);
+ *  - a void without a usable volume (a combined visit, or a volume derive rejected) is
+ *    drawn as a modeled stream at the default flow: its event has volumeMeasured false,
+ *    a caption says volume and flow were not measured, and no readout shows its modeled
+ *    volume.
  *
  * Shape of a compiled replay, in sim time:
  *

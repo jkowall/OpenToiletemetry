@@ -392,8 +392,8 @@ function standingVoid(): DerivedSession {
 /**
  * 2. Seated combined session. The urination has an active time, osmolality and colour but no
  * volume and no flow: the real account never reports them in a visit with stool (F1), so
- * the replay captions the urination instead of drawing a stream. The stool timing is fully
- * measured.
+ * the replay draws the urination as a modeled stream (default flow over the measured active
+ * time) with its measured colour. The stool timing is fully measured.
  */
 function seatedCombined(): DerivedSession {
   const id = 'fixture-seated-combined'

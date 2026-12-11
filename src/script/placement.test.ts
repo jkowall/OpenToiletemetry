@@ -95,7 +95,7 @@ describe('void placement (ssd-03)', () => {
       void25({ index: 1, t: at(50) }), // as a start 50..75 overruns 60; as an end 25..50 overlaps void 0
     ]
     const session = makeSession({ durationS: 60, voids })
-    const placements = placeVoids(session, voids.map(planVoid), realDurationOf(session))
+    const placements = placeVoids(session, voids.map((v) => planVoid(v, { recordedS: realDurationOf(session) })), realDurationOf(session))
     expect(placements.map((p) => p.timing)).toEqual(['delivered', 'fitted'])
     // pulled back so the lane ends with the session, behind the first void
     expect(placements[1]!.startS).toBeCloseTo(35, 9)
@@ -133,9 +133,21 @@ describe('void placement (ssd-03)', () => {
     expect(timingItems(compile(beyond, ctx)).map((h) => h.value)).toEqual([VOID_TIMING_TEXT['as-end']])
   })
 
-  it('labels the timing of a void without a volume too, without a second caption', () => {
+  it('labels the timing of a void without a volume too: its modeled stream gets the timing caption', () => {
     const v = makeVoid({ t: null, volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false })
     const script = compile(makeSession({ durationS: 60, voids: [v] }), ctx)
+    expect(timingItems(script).map((h) => h.value)).toEqual(['not measured (modeled placement)'])
+    const [stream] = urineOf(script)
+    expect(stream!.volumeMeasured).toBe(false)
+    expect(timingCaptions(script)).toHaveLength(1)
+    expect(timingCaptions(script)[0]!.t0).toBeCloseTo(stream!.t0, 9)
+  })
+
+  it('the caption-only fallback labels its timing without a second caption', () => {
+    // a measured volume so small that its flow time underflows: no curve can carry it
+    const v = makeVoid({ t: null, volumeMl: 1e-320, qAvgMlS: 1e300, qMaxMlS: 1e305, flowAvailable: true })
+    const script = compile(makeSession({ durationS: 60, voids: [v] }), ctx)
+    expect(urineOf(script)).toEqual([])
     expect(timingItems(script).map((h) => h.value)).toEqual(['not measured (modeled placement)'])
     expect(timingCaptions(script)).toEqual([])
   })
@@ -195,7 +207,7 @@ describe('void placement (ssd-03)', () => {
    */
   function checkLabelled(session: DerivedSession, script: FlushScript): Record<string, number> {
     const voids = [...session.voids].sort((a, b) => a.index - b.index)
-    const placements = placeVoids(session, voids.map(planVoid), realDurationOf(session))
+    const placements = placeVoids(session, voids.map((v) => planVoid(v, { recordedS: realDurationOf(session) })), realDurationOf(session))
     const counts: Record<string, number> = { delivered: 0, 'as-end': 0, fitted: 0, none: 0 }
     const items = script.hud.filter((h) => h.id === HUD_LOCAL.urineTiming)
     let expectedItems = 0
@@ -208,7 +220,7 @@ describe('void placement (ssd-03)', () => {
       expect(timing !== 'delivered', `${session.id} void ${v.index}`).toBe(offTimestamp)
       if (timing !== 'delivered') {
         expectedItems++
-        if (planVoid(v).kind === 'void') expectedCaptions++
+        if (planVoid(v, { recordedS: realDurationOf(session) }).kind === 'void') expectedCaptions++
       }
     })
     expect(items, session.id).toHaveLength(expectedItems)

@@ -3,7 +3,7 @@ import type { FlushScript, StoolEvent, UrineEvent } from '../../contracts/script
 import { FIXTURE_SCRIPTS } from '../../script/index.ts'
 import { M } from '../../contracts/metric-ids.ts'
 import { derive } from '../../derive/index.ts'
-import { realPeeOnly } from '../../derive/real-shape.ts'
+import { realCombined, realPeeOnly } from '../../derive/real-shape.ts'
 import { UTC_SETTINGS } from '../../derive/testing.ts'
 import { compile } from '../../script/compile.ts'
 import {
@@ -22,6 +22,9 @@ import {
   isCappedUrine,
   isReplayable,
   modeledText,
+  MODELED_STREAM_FLOW_MEASURED_NOTE,
+  MODELED_STREAM_MEASURED_AVG_LABEL,
+  MODELED_STREAM_NOTE,
   NOT_MEASURED_TEXT,
   posterTime,
   realClockText,
@@ -29,6 +32,7 @@ import {
   realTimeAt,
   scrubValueText,
   summarize,
+  VOLUME_STREAM_MODELED_TEXT,
 } from './describe.ts'
 
 function script(over: Partial<FlushScript>): FlushScript {
@@ -552,5 +556,99 @@ describe('the real clock is called real only when the session length was measure
     expect(realClockText(s, 20)).toMatch(/^real \d+:\d\d$/)
     expect(scrubValueText(s, 20)).toMatch(/, real session clock \d+:\d\d$/)
     expect(describeEvents(s)[0]!.realModeled).toBeUndefined()
+  })
+})
+
+describe('a combined visit drawn as a modeled stream (owner decision 2026-12-11)', () => {
+  const ds = derive(
+    [realCombined({ id: 'combined', startMs: Date.parse('2026-12-01T11:00:00.000Z'), activePeeS: 15 })],
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+  )
+  const session = ds.sessions[0]!
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+  const item = describeEvents(compiled, session).find((i) => i.kind === 'urine')!
+  const fact = (label: string) => item.facts.filter((f) => f.label === label)
+
+  it('says volume not measured, stream modeled, with no number and no badge', () => {
+    expect(isReplayable(compiled)).toBe(true)
+    expect(fact('Volume')).toEqual([
+      { label: 'Volume', value: VOLUME_STREAM_MODELED_TEXT, kind: 'derived', unavailable: true, id: M.urineVolume },
+    ])
+    expect(VOLUME_STREAM_MODELED_TEXT).toBe('not measured (stream modeled)')
+    expect(item.note).toBe(MODELED_STREAM_NOTE)
+  })
+
+  it('never shows a number with a measured label for volume, flow or flow time', () => {
+    const ev = compiled.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    const modeledVolume = fmtNum(ev.volumeMl, 0)
+    for (const f of item.facts) {
+      if (f.kind === 'measured') expect(f.label, f.label).not.toMatch(/volume|flow/i)
+      expect(f.value, f.label).not.toContain(`${modeledVolume} mL`)
+    }
+    expect(fact('Average flow')).toEqual([{ label: 'Average flow', value: NOT_MEASURED_TEXT, kind: 'derived', unavailable: true }])
+    expect(fact('Flow time')).toEqual([{ label: 'Flow time', value: NOT_MEASURED_TEXT, kind: 'derived', unavailable: true }])
+    expect(fact(DRAWN_FLOW_DEFAULT_LABEL)[0]).toMatchObject({ kind: 'modeled' })
+    expect(fact('Stream drawn for')[0]).toMatchObject({ kind: 'modeled' })
+    expect(fact('Stream drawn for')[0]!.value).toMatch(/modeled stream/)
+    // the measured colour and the measured active time keep their badge
+    expect(fact('Colour')[0]).toMatchObject({ kind: 'measured' })
+    expect(item.facts.find((f) => f.id === M.urineActiveTime)).toMatchObject({ kind: 'measured', value: '15 s' })
+    // the text fallback says the same
+    const text = describeAsText(compiled, session).join('\n')
+    expect(text).toContain('Volume not measured (stream modeled)')
+    expect(text).not.toMatch(/Volume \d/)
+  })
+
+  it('an older script without the field still reads as a measured volume', () => {
+    const ev = compiled.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    const { volumeMeasured: _drop, ...older } = ev
+    void _drop
+    const facts = describeEvents(script({ events: [older, { kind: 'flush', t: 15 }] }))[0]!.facts
+    expect(facts.find((f) => f.label === 'Volume')).toMatchObject({ kind: 'measured' })
+  })
+})
+
+describe('a modeled stream beside a measured flow (a rejected volume, review of 2026-12-11)', () => {
+  // a pee-only visit whose urine.volume row is '0': derive keeps the flow measured
+  const ds = derive(
+    [realPeeOnly({ id: 'rejected', startMs: Date.parse('2026-12-01T07:00:00.000Z') })].map((s) => ({
+      ...s,
+      metrics: (s.metrics ?? []).map((m) => (m.series === 'urine.volume' ? { ...m, value: '0' } : m)),
+    })),
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+  )
+  const session = ds.sessions[0]!
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+  const v = session.voids[0]!
+
+  for (const [name, withSession] of [['with the session', true], ['from the script alone', false]] as const) {
+    it(`lists the measured flow as measured and never calls it not measured (${name})`, () => {
+      const item = describeEvents(compiled, withSession ? session : undefined).find((i) => i.kind === 'urine')!
+      expect(item.note).toBe(MODELED_STREAM_FLOW_MEASURED_NOTE)
+      expect(item.facts.find((f) => f.label === 'Volume')).toMatchObject({ value: VOLUME_STREAM_MODELED_TEXT, unavailable: true })
+      expect(item.facts.filter((f) => f.id === M.urineFlowAvg)).toEqual([
+        { label: MODELED_STREAM_MEASURED_AVG_LABEL, value: `${fmtNum(v.qAvgMlS!, 1)} mL/s`, kind: 'measured', id: M.urineFlowAvg },
+      ])
+      expect(item.facts.find((f) => f.id === M.urineFlowMax)).toMatchObject({ kind: 'measured' })
+      expect(item.facts.filter((f) => /flow/i.test(f.label) && f.value === NOT_MEASURED_TEXT && f.label !== 'Flow time')).toEqual([])
+      expect(item.facts.find((f) => f.label === 'Stream drawn for')!.value).not.toMatch(/the flow or/)
+      // the drawn default rate stays a modeled drawing value
+      expect(item.facts.find((f) => f.label === DRAWN_FLOW_DEFAULT_LABEL)).toMatchObject({ kind: 'modeled' })
+    })
+  }
+
+  it('a combined visit (no device flow) keeps the not-measured wording', () => {
+    const combinedDs = derive(
+      [realCombined({ id: 'combined', startMs: Date.parse('2026-12-01T11:00:00.000Z'), activePeeS: 15 })],
+      UTC_SETTINGS,
+      { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+    )
+    const s = combinedDs.sessions[0]!
+    const c = compile(s, { settings: { ...combinedDs.settings, posture: 'auto' }, registry: combinedDs.registry, demo: true })
+    const item = describeEvents(c, s).find((i) => i.kind === 'urine')!
+    expect(item.note).toBe(MODELED_STREAM_NOTE)
+    expect(item.facts.find((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toBeUndefined()
   })
 })

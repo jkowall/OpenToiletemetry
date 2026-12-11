@@ -124,8 +124,12 @@ export function tagFor(kind: string): MetricKind {
   return kind === 'measured' || kind === 'derived' ? kind : 'modeled'
 }
 
-/** The HUD's wording for a missing measurement (src/script hud.ts). Not a headline. */
-const NOT_MEASURED = 'not measured'
+/**
+ * A HUD value that stands in for a missing number (src/script hud.ts): "not measured",
+ * "not available" or "unavailable", alone or followed by a note ("not measured (stream
+ * modeled)", "not measured (default shape)"). Not a headline.
+ */
+const PLACEHOLDER = /^(not measured|not available|unavailable)\b/i
 
 /**
  * The replay's reconstruction-timeline span (REPLAY_INTERVAL_ID in web/lib/narrative.ts). It is
@@ -146,7 +150,7 @@ export function selectHeadlines(hud: readonly HudItem[], max = MAX_HEADLINES): H
   hud.forEach((item, at) => {
     if (!item || typeof item.value !== 'string' || seen.has(item.id) || item.id === REPLAY_INTERVAL_HUD_ID) return
     const value = item.value.trim()
-    if (value === '' || value.toLowerCase() === NOT_MEASURED) return
+    if (value === '' || PLACEHOLDER.test(value)) return
     seen.add(item.id)
     usable.push({ item, at, numeric: /\d/.test(value) ? 0 : 1 })
   })

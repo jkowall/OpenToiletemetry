@@ -33,7 +33,7 @@ import {
   exitAreaMm2,
   exitSpeedMS,
 } from '../contracts/models.ts'
-import { MAX_STOOL_PIECE_CM, MAX_VOID_DRAWN_S } from './constants.ts'
+import { MAX_STOOL_PIECE_CM, MAX_VOID_DRAWN_S, UNMEASURED_VOID_CAPTION_S } from './constants.ts'
 import { peakMatches } from './flow.ts'
 import { displayUnit, formatBand, formatDuration, formatNumber } from './format.ts'
 import { DEFAULT_BUOYANCY, DEFAULT_SIZE_CLASS, longStoolPieces } from './stool.ts'
@@ -42,6 +42,27 @@ import { drawnPeakMlS } from './urine.ts'
 import type { VoidPlan } from './urine.ts'
 
 export const NOT_MEASURED = 'not measured'
+
+/** Void volume readout of a void drawn as a modeled stream: text only, never the modeled number. */
+export const VOLUME_STREAM_MODELED = 'not measured (stream modeled)'
+
+/** hud.urine.flow_curve of a modeled stream, by what its flow time rests on. */
+export const MODELED_STREAM_CURVE_TEXT = {
+  activeTime: 'modeled (default flow over the measured active time; volume and flow not measured)',
+  activeTimeBounded: `modeled (default flow over the measured active time, drawn within ${formatDuration(UNMEASURED_VOID_CAPTION_S)} to ${formatDuration(MAX_VOID_DRAWN_S)}; volume and flow not measured)`,
+  default: 'modeled (default flow and duration; volume, flow and timing of the stream not measured)',
+} as const
+
+/**
+ * hud.urine.flow_curve of a modeled stream whose device flow is measured but not drawn (a
+ * volume derive rejected beside a measured flow): the same, without calling that flow not
+ * measured.
+ */
+export const MODELED_STREAM_FLOW_MEASURED_CURVE_TEXT = {
+  activeTime: 'modeled (default flow over the measured active time; volume not measured, measured flow not drawn without a volume)',
+  activeTimeBounded: `modeled (default flow over the measured active time, drawn within ${formatDuration(UNMEASURED_VOID_CAPTION_S)} to ${formatDuration(MAX_VOID_DRAWN_S)}; volume not measured, measured flow not drawn without a volume)`,
+  default: 'modeled (default flow and duration; volume and timing of the stream not measured, measured flow not drawn without a volume)',
+} as const
 
 /** Label of the modeled stool length when the session reported more than one evacuation (C1). */
 export const STOOL_LENGTH_ALL_EVACUATIONS_LABEL = 'Stool length, all evacuations combined (modeled)'
@@ -202,7 +223,7 @@ type Window = readonly [number, number]
 
 export interface HudVoid {
   plan: VoidPlan
-  /** null for a void without a volume (caption only) */
+  /** null for a void whose values no finite curve can carry (caption only) */
   event: UrineEvent | null
   t0: number
   t1: number
@@ -382,6 +403,42 @@ function addVoidItems(
     const activeS = numberOf(metrics[M.urineActiveTime]) ?? plan.source.activeS
     if (finite(activeS) && activeS > 0) show(M.urineActiveTime, formatNumber(activeS))
     addTiming()
+    return
+  }
+
+  if (plan.volumeSource === 'modeled') {
+    // A void without a usable volume, drawn as a modeled stream: the volume is not
+    // measured, so no number of the drawing is shown (not the modeled volume, not a drawn
+    // flow, an exit speed or a shape factor). The active time is still a measurement, and
+    // so is a device flow reported beside a rejected volume: it is shown as measured, and
+    // the flow curve item says the stream does not draw it. Only an absent flow reads
+    // 'not measured'.
+    metric(M.urineVolume, VOLUME_STREAM_MODELED, { window, labelSuffix, textOnly: true })
+    const device = plan.deviceFlowNotDrawn
+    if (device !== null) {
+      show(M.urineFlowAvg, formatNumber(numberOf(metrics[M.urineFlowAvg]) ?? device.qAvgMlS))
+    } else {
+      missing(M.urineFlowAvg)
+    }
+    if (device !== null && device.qMaxMlS !== null) {
+      show(M.urineFlowMax, formatNumber(numberOf(metrics[M.urineFlowMax]) ?? device.qMaxMlS))
+    } else {
+      missing(M.urineFlowMax)
+    }
+    const activeS = numberOf(metrics[M.urineActiveTime]) ?? plan.source.activeS
+    if (finite(activeS) && activeS > 0) show(M.urineActiveTime, formatNumber(activeS))
+    const basis = plan.modeledFlowTime
+    const texts = device === null ? MODELED_STREAM_CURVE_TEXT : MODELED_STREAM_FLOW_MEASURED_CURVE_TEXT
+    local(
+      HUD_LOCAL.flowCurve,
+      `Flow curve${labelSuffix}`,
+      basis?.basis === 'active-time' ? (basis.bounded ? texts.activeTimeBounded : texts.activeTime) : texts.default,
+      window,
+    )
+    addTiming()
+    if (!v.event.colorMeasured) {
+      local(HUD_LOCAL.urineColor, `Urine colour${labelSuffix}`, `${NOT_MEASURED} (default shown)`, window)
+    }
     return
   }
 

@@ -11,8 +11,10 @@
  * H6: photo entries (APP_IMAGE) and records of an unrecognised type keep the event
  * structure and say where they came from (hud.session.source and a caption).
  *
- * O1: a combined visit (no volume or flow, F1) holds its caption slot for the measured
- * active time and shows that active time as measured.
+ * O1: a combined visit (no volume or flow, F1) shows its measured active time as measured.
+ * Since the owner's decision of 2026-12-11 it is drawn as a modeled stream (default flow
+ * over the active time less the usual overhead, measured colour), never with a number that
+ * reads as a measured volume or flow.
  *
  * H3: an average flow without a peak (F2) is drawn and shown as measured; only the peak is
  * modeled. H4 (lobes) is pinned in compile.test.ts. C1: the stool length of several
@@ -39,9 +41,24 @@ import { normaliseSession } from '../derive/normalise.ts'
 import { UTC_SETTINGS } from '../derive/testing.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
 import { compile, resolvePosture } from './compile.ts'
-import { CAPTION_VOLUME_NOT_MEASURED, MAX_PAPER_EVENTS, SOURCE_CAPTION } from './constants.ts'
+import {
+  CAPTION_STREAM_MODELED,
+  CAPTION_STREAM_MODELED_FLOW_MEASURED,
+  CAPTION_VOLUME_NOT_MEASURED,
+  DEFAULT_MODELED_FLOW_TIME_S,
+  DEFAULT_QAVG_ML_S,
+  EXPECTED_ACTIVE_FLOW_RATIO,
+  MAX_PAPER_EVENTS,
+  MAX_VOID_DRAWN_S,
+  SOURCE_CAPTION,
+  UNMEASURED_VOID_CAPTION_S,
+} from './constants.ts'
 import { FIXTURE_SCRIPTS, FIXTURE_SESSIONS } from './fixtures.ts'
-import { HUD_LOCAL, SESSION_SOURCE_TEXT, STOOL_LENGTH_ALL_EVACUATIONS_LABEL, sessionSource } from './hud.ts'
+import {
+  HUD_LOCAL,
+  MODELED_STREAM_CURVE_TEXT,
+  MODELED_STREAM_FLOW_MEASURED_CURVE_TEXT,
+  SESSION_SOURCE_TEXT, STOOL_LENGTH_ALL_EVACUATIONS_LABEL, sessionSource } from './hud.ts'
 import { TEST_START, makeContext, makeSession, makeStool, makeVoid } from './testing.ts'
 import { planVoid } from './urine.ts'
 import { validateScript } from './validate.ts'
@@ -175,37 +192,137 @@ describe('H1: zero activity rows draw no phantom stool and no phantom void', () 
     expect(captions(script).map((c) => c.text)).not.toContain(CAPTION_VOLUME_NOT_MEASURED)
     expect(script.events.filter((e) => e.kind === 'urine').map((e) => (e.kind === 'urine' ? e.voidIndex : -1))).toEqual([1])
     expect(hud(script, HUD_LOCAL.urineVoidsDrawn)).toEqual([])
-    // hasUrination keeps it: the flag alone is evidence of the one void
+    // hasUrination keeps it: the flag alone is evidence of the one void, drawn as a modeled
+    // stream (it used to be the caption-only "volume not measured")
     const flagged = compile(makeSession({ hasUrination: true, voids: [phantom] }), makeContext())
-    expect(captions(flagged).map((c) => c.text)).toContain(CAPTION_VOLUME_NOT_MEASURED)
+    expect(captions(flagged).map((c) => c.text)).toContain(CAPTION_STREAM_MODELED)
+    expect(captions(flagged).map((c) => c.text)).not.toContain(CAPTION_VOLUME_NOT_MEASURED)
+    expect(flagged.events.filter((e) => e.kind === 'urine')).toEqual([expect.objectContaining({ volumeMeasured: false })])
   })
 })
 
-describe('O1: a combined visit keeps its measured active time', () => {
-  it('the caption slot spans the measured 15 s, the HUD shows it as measured, and no stream is drawn', () => {
+describe('O1: a combined visit keeps its measured active time and is drawn as a modeled stream', () => {
+  it('one modeled urine event over the measured 15 s less the usual overhead, measured colour, the new caption', () => {
     const s = byId('combined')
     expect(s.voids).toHaveLength(1)
     expect(s.voids[0]!.volumeMl).toBeNull()
     expect(s.voids[0]!.activeS).toBeCloseTo(15, 9)
+    expect(s.voids[0]!.colorHex).toMatch(/^#[0-9a-f]{6}$/i)
     const script = compile(s, ctx)
-    const slot = captions(script).find((c) => c.text === CAPTION_VOLUME_NOT_MEASURED)!
-    expect(slot.t1 - slot.t0).toBeCloseTo(15, 6)
-    expect(kinds(script)).not.toContain('urine')
-    const active = hud(script, M.urineActiveTime)
-    expect(active).toHaveLength(1)
-    expect(active[0]).toMatchObject({ value: '15', kind: 'measured' })
-    expect(hud(script, M.urineVolume)[0]).toMatchObject({ value: 'not measured' })
+    const urine = script.events.filter((e): e is UrineEvent => e.kind === 'urine')
+    expect(urine).toHaveLength(1)
+    const ev = urine[0]!
+    expect(ev).toMatchObject({
+      volumeMeasured: false,
+      flowMeasured: false,
+      avgFlowSource: 'default',
+      peakFlowSource: 'modeled',
+      capped: false,
+      colorMeasured: true,
+      colorHex: s.voids[0]!.colorHex!.toLowerCase(),
+    })
+    const flowS = 15 / EXPECTED_ACTIVE_FLOW_RATIO
+    expect(ev.t1 - ev.t0).toBeCloseTo(flowS, 6)
+    expect(ev.volumeMl).toBeCloseTo(DEFAULT_QAVG_ML_S * flowS, 6)
+    // one lobe at the default shape: no zero-rate gap inside the stream
+    expect(ev.curve.slice(1, -1).every((p) => p.q > 0)).toBe(true)
+    expect(Math.max(...ev.curve.map((p) => p.q))).toBeGreaterThan(DEFAULT_QAVG_ML_S)
+    const slot = captions(script).find((c) => c.text === CAPTION_STREAM_MODELED)!
+    expect(slot.text).toBe('Urination detected; volume and flow not measured, stream modeled')
+    expect([slot.t0, slot.t1]).toEqual([ev.t0, ev.t1])
+    expect(captions(script).map((c) => c.text)).not.toContain(CAPTION_VOLUME_NOT_MEASURED)
+    // the HUD: the active time is measured; volume and flow are not, and nothing of the
+    // drawing (modeled volume, exit speed, shape factor) is shown
+    expect(hud(script, M.urineActiveTime)).toEqual([expect.objectContaining({ value: '15', kind: 'measured' })])
+    expect(hud(script, M.urineVolume)).toEqual([
+      expect.objectContaining({ value: 'not measured (stream modeled)', unit: '', kind: 'derived' }),
+    ])
+    expect(hud(script, M.urineFlowAvg)).toEqual([expect.objectContaining({ value: 'not measured', kind: 'derived' })])
+    expect(hud(script, M.urineFlowMax)).toEqual([expect.objectContaining({ value: 'not measured', kind: 'derived' })])
+    expect(hud(script, M.urineFlowTime)).toEqual([])
+    expect(hud(script, M.urineExitVelocityPeak)).toEqual([])
+    expect(hud(script, M.urineShapeFactor)).toEqual([])
+    expect(hud(script, HUD_LOCAL.flowCurve)).toEqual([
+      expect.objectContaining({
+        value: 'modeled (default flow over the measured active time; volume and flow not measured)',
+        kind: 'modeled',
+      }),
+    ])
+    expect(hud(script, HUD_LOCAL.urineColor)).toEqual([])
     expect(validateScript(script)).toEqual([])
   })
 
-  it('without an active time the slot stays the fixed 3 s; a corrupt one is bounded to 120 s', () => {
-    const none = compile(makeSession({ voids: [makeVoid({ volumeMl: null, activeS: null })] }), makeContext())
-    const a = captions(none).find((c) => c.text === CAPTION_VOLUME_NOT_MEASURED)!
-    expect(a.t1 - a.t0).toBeCloseTo(3, 9)
+  it('compiles deterministically: the script is a pure function of the session', () => {
+    expect(compile(structuredClone(byId('combined')), ctx)).toEqual(scriptOf('combined'))
+  })
+
+  it('planVoid: active time present, absent, too short or corrupt, and a rejected volume', () => {
+    const active = planVoid(makeVoid({ volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false, activeS: 22 }))
+    expect(active).toMatchObject({
+      kind: 'void',
+      volumeSource: 'modeled',
+      modeledFlowTime: { basis: 'active-time', bounded: false },
+      qAvgMlS: DEFAULT_QAVG_ML_S,
+      qMaxMlS: DEFAULT_QAVG_ML_S / DEFAULT_SHAPE_FACTOR,
+      flowMeasured: false,
+      avgFlowSource: 'default',
+      peakFlowSource: 'modeled',
+      capped: 'none',
+      pauseS: 0,
+    })
+    if (active.kind !== 'void') throw new Error('expected a drawn void')
+    expect(active.flowTimeS).toBeCloseTo(22 * 0.91, 9)
+    expect(active.lobeDurationsS).toEqual([active.flowTimeS])
+    expect(active.durationS).toBe(active.flowTimeS)
+    expect(active.volumeMl).toBeCloseTo(DEFAULT_QAVG_ML_S * 22 * 0.91, 9)
+
+    const none = planVoid(makeVoid({ volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false, activeS: null }))
+    expect(none).toMatchObject({ volumeSource: 'modeled', modeledFlowTime: { basis: 'default', bounded: false } })
+    expect(none.durationS).toBe(DEFAULT_MODELED_FLOW_TIME_S)
+
+    const short = planVoid(makeVoid({ volumeMl: null, activeS: 1 }))
+    expect(short).toMatchObject({ modeledFlowTime: { basis: 'active-time', bounded: true } })
+    expect(short.durationS).toBe(UNMEASURED_VOID_CAPTION_S)
+    const corrupt = planVoid(makeVoid({ volumeMl: null, activeS: 3600 }))
+    expect(corrupt).toMatchObject({ modeledFlowTime: { basis: 'active-time', bounded: true } })
+    expect(corrupt.durationS).toBe(MAX_VOID_DRAWN_S)
+
+    // a supplied volume derive rejected arrives as null with device flow values beside
+    // it: the flow is not trusted without a volume, so the whole stream is modeled
+    const rejected = planVoid(makeVoid({ volumeMl: null, qAvgMlS: 14, qMaxMlS: 25, flowAvailable: true, activeS: 30 }))
+    expect(rejected).toMatchObject({
+      volumeSource: 'modeled',
+      qAvgMlS: DEFAULT_QAVG_ML_S,
+      flowMeasured: false,
+      avgFlowSource: 'default',
+      peakFlowSource: 'modeled',
+    })
+    expect(planVoid(makeVoid({ volumeMl: -5 }))).toMatchObject({ volumeSource: 'modeled' })
+    expect(planVoid(makeVoid({ volumeMl: Number.NaN }))).toMatchObject({ volumeSource: 'modeled' })
+
+    // a measured volume keeps the measured plan
+    expect(planVoid(makeVoid())).toMatchObject({ volumeSource: 'measured', modeledFlowTime: null })
+    // values no finite curve can carry still fall back to the caption only
+    expect(planVoid(makeVoid({ volumeMl: 1e-320, qAvgMlS: 1e300, qMaxMlS: 1e305, flowAvailable: true })).kind).toBe('unmeasured')
+  })
+
+  it('without an active time the stream takes the default length; a corrupt one is bounded to 120 s', () => {
+    // no device flow either (a combined visit): the flow is not measured
+    const noFlow = { volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false } as const
+    const none = compile(makeSession({ voids: [makeVoid({ ...noFlow, activeS: null })] }), makeContext())
+    const a = none.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    expect(a.t1 - a.t0).toBeCloseTo(DEFAULT_MODELED_FLOW_TIME_S, 9)
     expect(hud(none, M.urineActiveTime)).toEqual([])
-    const huge = compile(makeSession({ durationS: 4000, voids: [makeVoid({ volumeMl: null, activeS: 3600 })] }), makeContext())
-    const b = captions(huge).find((c) => c.text === CAPTION_VOLUME_NOT_MEASURED)!
-    expect(b.t1 - b.t0).toBeCloseTo(120, 9)
+    expect(hud(none, HUD_LOCAL.flowCurve)[0]).toMatchObject({
+      value: 'modeled (default flow and duration; volume, flow and timing of the stream not measured)',
+    })
+    expect(validateScript(none)).toEqual([])
+    const huge = compile(makeSession({ durationS: 4000, voids: [makeVoid({ ...noFlow, activeS: 3600 })] }), makeContext())
+    const b = huge.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    expect(b.t1 - b.t0).toBeCloseTo(MAX_VOID_DRAWN_S, 9)
+    expect(hud(huge, HUD_LOCAL.flowCurve)[0]!.value).toBe(MODELED_STREAM_CURVE_TEXT.activeTimeBounded)
+    expect(hud(huge, HUD_LOCAL.flowCurve)[0]!.value).toContain('within 3 s to 2 min')
+    expect(validateScript(huge)).toEqual([])
   })
 })
 
@@ -499,4 +616,93 @@ describe('hand fixtures carry a Bristol provenance derive could produce', () => 
       expect(fixture.metrics[M.stoolBristol]?.src).toBe(derived.metrics[M.stoolBristol]?.src)
     })
   }
+})
+
+describe('a modeled stream never calls a measured flow not measured (review of 2026-12-11)', () => {
+  // a pee-only visit whose urine.volume row is '0': derive keeps the volume unusable but the
+  // device's average and peak flow measured (flowAvailable), so the stream is modeled
+  const rejectedDs = derive(
+    [realPeeOnly({ id: 'rejected', startMs: at(7) })].map((s) => ({
+      ...s,
+      metrics: (s.metrics ?? []).map((m) => (m.series === 'urine.volume' ? { ...m, value: '0' } : m)),
+    })),
+    UTC_SETTINGS,
+    OPTS,
+  )
+  const session = rejectedDs.sessions[0]!
+  const script = compile(session, { settings: { ...rejectedDs.settings, posture: 'auto' }, registry: rejectedDs.registry, demo: true })
+
+  it('derive keeps the flow measured beside the unusable volume', () => {
+    const v = session.voids[0]!
+    expect(v.flowAvailable).toBe(true)
+    expect(v.qAvgMlS).toBeGreaterThan(0)
+    expect(v.qMaxMlS).toBeGreaterThan(0)
+  })
+
+  it('draws a modeled stream at the default flow, never the device flow', () => {
+    const ev = script.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    expect(ev).toMatchObject({ volumeMeasured: false, flowMeasured: false, avgFlowSource: 'default', peakFlowSource: 'modeled' })
+    expect(validateScript(script)).toEqual([])
+  })
+
+  it('shows the measured average and peak flow as measured, and the caption omits "and flow"', () => {
+    const v = session.voids[0]!
+    expect(hud(script, M.urineVolume)).toEqual([expect.objectContaining({ value: 'not measured (stream modeled)', kind: 'derived' })])
+    expect(hud(script, M.urineFlowAvg)).toEqual([expect.objectContaining({ value: String(v.qAvgMlS), kind: 'measured' })])
+    expect(hud(script, M.urineFlowMax)).toEqual([expect.objectContaining({ value: String(v.qMaxMlS), kind: 'measured' })])
+    expect(hud(script, HUD_LOCAL.flowCurve)).toEqual([
+      expect.objectContaining({ value: MODELED_STREAM_FLOW_MEASURED_CURVE_TEXT.activeTime, kind: 'modeled' }),
+    ])
+    // nothing of the drawing is shown as a device quantity
+    expect(hud(script, M.urineExitVelocityPeak)).toEqual([])
+    expect(hud(script, M.urineShapeFactor)).toEqual([])
+    const texts = captions(script).map((c) => c.text)
+    expect(texts).toContain(CAPTION_STREAM_MODELED_FLOW_MEASURED)
+    expect(CAPTION_STREAM_MODELED_FLOW_MEASURED).toBe('Urination detected; volume not measured, stream modeled')
+    expect(texts).not.toContain(CAPTION_STREAM_MODELED)
+    for (const h of script.hud) expect(`${h.label}: ${h.value}`).not.toMatch(/flow not measured|flow and timing of the stream not measured/i)
+  })
+
+  it('planVoid records the device flow it does not draw; a combined visit has none', () => {
+    const rejected = planVoid(makeVoid({ volumeMl: null, qAvgMlS: 14, qMaxMlS: 25, flowAvailable: true, activeS: 30 }))
+    expect(rejected).toMatchObject({ volumeSource: 'modeled', deviceFlowNotDrawn: { qAvgMlS: 14, qMaxMlS: 25 } })
+    // F2: an average without a peak is still a measurement
+    const avgOnly = planVoid(makeVoid({ volumeMl: null, qAvgMlS: 14, qMaxMlS: null, flowAvailable: false, avgFlowAvailable: true, activeS: 30 }))
+    expect(avgOnly).toMatchObject({ deviceFlowNotDrawn: { qAvgMlS: 14, qMaxMlS: null } })
+    const combined = planVoid(makeVoid({ volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false, avgFlowAvailable: false }))
+    expect(combined).toMatchObject({ volumeSource: 'modeled', deviceFlowNotDrawn: null })
+    expect(planVoid(makeVoid())).toMatchObject({ volumeSource: 'measured', deviceFlowNotDrawn: null })
+  })
+
+  it('an average without a peak shows the average measured and the peak not measured', () => {
+    const s = compile(
+      makeSession({ voids: [makeVoid({ volumeMl: null, qAvgMlS: 14, qMaxMlS: null, flowAvailable: false, avgFlowAvailable: true, activeS: 30 })] }),
+      makeContext(),
+    )
+    expect(hud(s, M.urineFlowAvg)).toEqual([expect.objectContaining({ value: '14', kind: 'measured' })])
+    expect(hud(s, M.urineFlowMax)).toEqual([expect.objectContaining({ value: 'not measured', kind: 'derived' })])
+    expect(validateScript(s)).toEqual([])
+  })
+})
+
+describe('a default-length modeled stream stays inside a shorter recorded session (review of 2026-12-11)', () => {
+  const noActive = makeVoid({ volumeMl: null, qAvgMlS: null, qMaxMlS: null, activeS: null, flowAvailable: false })
+
+  it('planVoid shortens the 20 s default to the recorded length, floored at 3 s', () => {
+    expect(planVoid(noActive, { recordedS: 8 })).toMatchObject({ durationS: 8, modeledFlowTime: { basis: 'default', bounded: true } })
+    expect(planVoid(noActive, { recordedS: 1 })).toMatchObject({ durationS: UNMEASURED_VOID_CAPTION_S, modeledFlowTime: { basis: 'default', bounded: true } })
+    expect(planVoid(noActive, { recordedS: 60 })).toMatchObject({ durationS: DEFAULT_MODELED_FLOW_TIME_S, modeledFlowTime: { basis: 'default', bounded: false } })
+    expect(planVoid(noActive)).toMatchObject({ durationS: DEFAULT_MODELED_FLOW_TIME_S })
+    // a measured active time is not shortened by the session length
+    expect(planVoid(makeVoid({ volumeMl: null, activeS: 22 }), { recordedS: 8 }).durationS).toBeCloseTo(22 / EXPECTED_ACTIVE_FLOW_RATIO, 9)
+  })
+
+  it('an 8 s session draws an 8 s stream and the replay does not run past the recorded end', () => {
+    const s = compile(makeSession({ durationS: 8, hasUrination: true, voids: [noActive] }), makeContext())
+    const ev = s.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    expect(ev.t1 - ev.t0).toBeCloseTo(8, 9)
+    expect(hud(s, HUD_LOCAL.sessionClock)).toEqual([])
+    expect(hud(s, HUD_LOCAL.flowCurve)[0]!.value).toBe(MODELED_STREAM_CURVE_TEXT.default)
+    expect(validateScript(s)).toEqual([])
+  })
 })

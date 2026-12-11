@@ -45,6 +45,8 @@ import {
   BETWEEN_VOIDS_S,
   CAPTION_TIMING_AS_END,
   CAPTION_TIMING_FITTED,
+  CAPTION_STREAM_MODELED,
+  CAPTION_STREAM_MODELED_FLOW_MEASURED,
   CAPTION_TIMING_NOT_MEASURED,
   CAPTION_VOLUME_NOT_MEASURED,
   DISCLAIMER,
@@ -221,7 +223,7 @@ const HEX_RE = /^#[0-9a-fA-F]{6}$/
  * positive volume, flow or osmolality, a valid colour) or a positive active time. Derive
  * already builds no void without such evidence; this guard keeps a dataset written
  * before that rule (zero active-time.pee rows counted as voids) from drawing a phantom
- * "Urination detected" caption.
+ * modeled stream.
  */
 function hasVoidEvidence(session: Pick<DerivedSession, 'hasUrination'>, v: VoidRecord): boolean {
   return (
@@ -242,7 +244,7 @@ function evidencedVoids(session: DerivedSession): VoidRecord[] {
 }
 
 function planVoids(voids: readonly VoidRecord[], limitS: number): VoidPlan[] {
-  const plans = voids.map(planVoid)
+  const plans = voids.map((v) => planVoid(v, { recordedS: limitS }))
   const totalS = plans.reduce((sum, plan) => sum + plan.durationS, 0)
   // Pauses are an interpretation of the active time. If they do not fit inside the
   // session, the session length wins and each void is drawn as one continuous lobe.
@@ -341,7 +343,8 @@ export const compile: CompileFn = (session, ctx) => {
     const t0 = map.toSim(voidStartsS[i]!)
     const timing = voidPlacements[i]!.timing
     if (plan.kind === 'unmeasured') {
-      // The slot already carries its own caption; the HUD item labels the timing.
+      // Values no finite curve can carry: the slot carries its own caption; the HUD item
+      // labels the timing.
       const t1 = t0 + plan.durationS
       addCaption({ kind: 'caption', t0, t1, text: CAPTION_VOLUME_NOT_MEASURED })
       return { plan, event: null, t0, t1, timing }
@@ -351,6 +354,13 @@ export const compile: CompileFn = (session, ctx) => {
     const instantS = voidOffsetS(session, plan.source) ?? 0
     const event = buildUrineEvent(plan, t0, exitArea, timing, instantS - voidStartsS[i]!)
     entries.push({ ev: event, source: plan.source.index })
+    if (plan.volumeSource === 'modeled') {
+      // A void without a usable volume is drawn as a modeled stream; the caption over the
+      // whole stream says what was not measured. A void whose device flow is measured but
+      // not drawn (its volume was rejected) must not have that flow called not measured.
+      const text = plan.deviceFlowNotDrawn === null ? CAPTION_STREAM_MODELED : CAPTION_STREAM_MODELED_FLOW_MEASURED
+      addCaption({ kind: 'caption', t0: event.t0, t1: event.t1, text })
+    }
     if (timing !== 'delivered') {
       addCaption({
         kind: 'caption',

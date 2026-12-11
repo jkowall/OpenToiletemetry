@@ -67,7 +67,7 @@ Why raw is kept verbatim: derivation can be rebuilt after any bug fix or formula
 | `derived.ts` | `DerivedDataset`, `MetricDef`, `MetricValue`, void and stool records |
 | `metric-ids.ts` | Every metric id; the registry must match exactly |
 | `models.ts` | Modeled constants (mass and diameter bands, exit area, extrusion speeds) with sources |
-| `script.ts` | `FlushScript` and the compiler signature |
+| `script.ts` | `FlushScript` and the compiler signature. `UrineEvent.volumeMeasured` (optional, added 2026-12-11) is false when a void had no usable volume and the stream is modeled from the default flow; `volumeMl` is then a drawing value that only the curve, water level and tint may use, never a readout. Absent means measured |
 | `emission.ts` | Seeding, PRNG, the tick-for-time rule, how events become emission |
 | `sim.ts` | `Solver`, `Skin`, `Player`, `SimSnapshot` |
 | `context.ts` | Connector file shapes and the context bundle |
