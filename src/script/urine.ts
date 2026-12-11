@@ -192,7 +192,9 @@ function unmeasured(v: VoidRecord): UnmeasuredVoidPlan {
 function modeledStream(v: VoidRecord, recordedS: number): DrawnVoidPlan {
   const basis = isPositive(v.activeS) ? 'active-time' : 'default'
   const rawS = basis === 'active-time' ? v.activeS! / EXPECTED_ACTIVE_FLOW_RATIO : DEFAULT_MODELED_FLOW_TIME_S
-  const fitS = basis === 'default' && isPositive(recordedS) ? Math.min(rawS, recordedS) : rawS
+  // a known length of 0 (a record whose end equals its start) is still known: the 3 s floor applies
+  const recordedKnown = Number.isFinite(recordedS) && recordedS >= 0
+  const fitS = basis === 'default' && recordedKnown ? Math.min(rawS, recordedS) : rawS
   const flowTimeS = Math.min(Math.max(fitS, UNMEASURED_VOID_CAPTION_S), MAX_VOID_DRAWN_S)
   const device = measuredFlow(v)
   const qAvgMlS = DEFAULT_QAVG_ML_S

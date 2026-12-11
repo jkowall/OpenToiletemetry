@@ -470,8 +470,13 @@ function modeledStreamDeviceAvg(ev: UrineEvent, session: DescribeSession, hud: r
   const fromHud = hudNumber(hud, M.urineFlowAvg, ev.t0, ev.t1)
   if (fromHud !== null && fromHud > 0) return fromHud
   const v = (session?.voids ?? []).find((x) => x && x.index === ev.voidIndex)
-  if (v && v.avgFlowAvailable === true && finite(v.qAvgMlS) && v.qAvgMlS > 0) return v.qAvgMlS
-  return null
+  if (!v || !(v.flowAvailable === true || v.avgFlowAvailable === true)) return null
+  if (!finite(v.qAvgMlS) || v.qAvgMlS <= 0) return null
+  // the compiler's validity rule (src/script/urine.ts measuredFlow): a peak that is not
+  // positive or below the average makes the pair inconsistent, so neither is a usable
+  // measurement and the event list must not bring back a flow the compiler rejected
+  if (finite(v.qMaxMlS) && (v.qMaxMlS <= 0 || v.qAvgMlS > v.qMaxMlS)) return null
+  return v.qAvgMlS
 }
 
 function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly HudItem[]): Pick<ReplayItem, 'title' | 'facts' | 'note'> {

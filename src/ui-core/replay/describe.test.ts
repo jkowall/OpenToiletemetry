@@ -654,6 +654,31 @@ describe('a modeled stream beside a measured flow (a rejected volume, review of 
   })
 })
 
+describe('an inconsistent device flow beside a missing volume (review of PR #2)', () => {
+  // average 20 above peak 10 with both flags set: the compiler rejects the pair
+  const ds = derive(
+    [realPeeOnly({ id: 'inconsistent', startMs: Date.parse('2026-12-01T07:00:00.000Z') })].map((s) => ({
+      ...s,
+      metrics: (s.metrics ?? []).map((m) => (m.series === 'urine.volume' ? { ...m, value: '0' } : m)),
+    })),
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+  )
+  const base = ds.sessions[0]!
+  const session = {
+    ...base,
+    voids: base.voids.map((v) => ({ ...v, qAvgMlS: 20, qMaxMlS: 10, flowAvailable: true, avgFlowAvailable: true, metrics: {} })),
+  }
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+
+  it('the event list does not bring back a flow the compiler rejected', () => {
+    const item = describeEvents(compiled, session).find((i) => i.kind === 'urine')!
+    expect(item.note).toBe(MODELED_STREAM_NOTE)
+    expect(item.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
+    expect(item.facts.filter((f) => f.id === M.urineFlowAvg && f.kind === 'measured')).toEqual([])
+  })
+})
+
 describe('consecutive voids whose windows touch (review of PR #2)', () => {
   // a modeled stream (no device flow) that ends exactly where a measured void starts
   const modeled: UrineEvent = {

@@ -693,6 +693,11 @@ describe('a default-length modeled stream stays inside a shorter recorded sessio
   it('planVoid shortens the 20 s default to the recorded length, floored at 3 s', () => {
     expect(planVoid(noActive, { recordedS: 8 })).toMatchObject({ durationS: 8, modeledFlowTime: { basis: 'default', bounded: true } })
     expect(planVoid(noActive, { recordedS: 1 })).toMatchObject({ durationS: UNMEASURED_VOID_CAPTION_S, modeledFlowTime: { basis: 'default', bounded: true } })
+    // a known length of 0 (end equals start) is known, so the 3 s floor applies, not the 20 s default
+    expect(planVoid(noActive, { recordedS: 0 })).toMatchObject({ durationS: UNMEASURED_VOID_CAPTION_S, modeledFlowTime: { basis: 'default', bounded: true } })
+    // an unknown length leaves the default
+    expect(planVoid(noActive, { recordedS: Infinity }).durationS).toBe(DEFAULT_MODELED_FLOW_TIME_S)
+    expect(planVoid(noActive, { recordedS: Number.NaN }).durationS).toBe(DEFAULT_MODELED_FLOW_TIME_S)
     expect(planVoid(noActive, { recordedS: 60 })).toMatchObject({ durationS: DEFAULT_MODELED_FLOW_TIME_S, modeledFlowTime: { basis: 'default', bounded: false } })
     expect(planVoid(noActive)).toMatchObject({ durationS: DEFAULT_MODELED_FLOW_TIME_S })
     // a measured active time is not shortened by the session length
