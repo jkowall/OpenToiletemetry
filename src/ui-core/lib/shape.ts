@@ -20,10 +20,20 @@ import { median } from './stats.ts'
 
 export type SessionKind = 'urine' | 'stool' | 'both' | 'other'
 
-export function sessionKind(s: Pick<DerivedSession, 'hasStool' | 'hasUrination'>): SessionKind {
-  if (s.hasStool && s.hasUrination) return 'both'
-  if (s.hasStool) return 'stool'
-  if (s.hasUrination) return 'urine'
+/**
+ * The kind of a session for the timeline (dot colour and label). The same rule as the
+ * session header (web/views/session/records.ts sessionType): stool is isStoolSession, so
+ * a Bristol type or a stool class counts without the hasStool flag and a timing-only
+ * record does not; urine is the hasUrination flag or at least one void, so a void built
+ * from positive urine rows without the flag is a urine session.
+ */
+export function sessionKind(s: Pick<DerivedSession, 'hasStool' | 'hasUrination' | 'stool' | 'voids'>): SessionKind {
+  const stool = isStoolSession(s)
+  // tolerant of partial JSON read from disk, like isStoolSession
+  const urine = s.hasUrination === true || (Array.isArray(s.voids) && s.voids.length > 0)
+  if (stool && urine) return 'both'
+  if (stool) return 'stool'
+  if (urine) return 'urine'
   return 'other'
 }
 

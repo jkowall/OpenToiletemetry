@@ -20,14 +20,15 @@
  * untrusted_text that opens with a fixed preamble, with control and bidi characters stripped
  * and every string and the whole block length-capped. Every tool's output is bounded.
  */
-import type {
-  DerivedDataset,
-  DerivedSession,
-  MetricDef,
-  MetricKind,
-  MetricScope,
-  MetricValue,
-  VoidRecord,
+import {
+  isStoolSession,
+  type DerivedDataset,
+  type DerivedSession,
+  type MetricDef,
+  type MetricKind,
+  type MetricScope,
+  type MetricValue,
+  type VoidRecord,
 } from '../contracts/derived.ts'
 import { NON_AFFILIATION, WELLNESS_NOTE as LEGAL_WELLNESS_NOTE } from '../contracts/legal.ts'
 import { M } from '../contracts/metric-ids.ts'
@@ -797,7 +798,13 @@ function sessionSummary(ds: DerivedDataset, s: DerivedSession): Record<string, u
     start: s.start,
     localDay: s.localDay,
     localHour: round(s.localHour),
-    kinds: { type: sessionTypeOf(s.type), hasStool: s.hasStool, hasUrination: s.hasUrination, night: s.night },
+    kinds: {
+      type: sessionTypeOf(s.type),
+      hasStool: s.hasStool,
+      stoolSession: isStoolSession(s),
+      hasUrination: s.hasUrination,
+      night: s.night,
+    },
     bristol: stool
       ? recordValue(defs, M.stoolBristol, s.metrics[M.stoolBristol], stool.bristol, { kind: 'measured', unit: '1' })
       : null,
@@ -885,14 +892,29 @@ function formatVoid(ds: DerivedDataset, v: VoidRecord, sessionId: string, positi
   }
 }
 
-/** StoolRecord with every number and class carrying its kind. */
+/** Why get_session marks a StoolRecord that is not a stool (isStoolSession false). */
+export const NOT_A_STOOL_RECORD_NOTE =
+  'This session is not a stool session (isStoolSession is false): the record holds only timing or count rows, which are not a stool observation. Each field is the registry value, so a field the registry withholds is null with its reason.'
+
+/**
+ * StoolRecord with every number and class carrying its kind. A record on a session that
+ * is not a stool session (timing or count rows only, isStoolSession false) never reports
+ * the raw record value where derive produced a metric value: the metric value, which may
+ * be null with a reason (stool.active_time is null on such a session), is returned
+ * instead, so MCP never contradicts the registry.
+ */
 function formatStool(ds: DerivedDataset, s: DerivedSession): Record<string, unknown> | null {
   const stool = s.stool
   if (stool === null) return null
   const defs = defMap(ds)
-  const field = (metricId: string, value: number | string | null, unit: string, src: string) =>
-    recordValue(defs, metricId, s.metrics[metricId], value, { kind: 'measured', unit, src })
+  const stoolSession = isStoolSession(s)
+  const field = (metricId: string, value: number | string | null, unit: string, src: string) => {
+    const mv = s.metrics[metricId]
+    if (!stoolSession && mv !== undefined) return formatValue(defs.get(metricId), mv)
+    return recordValue(defs, metricId, mv, value, { kind: 'measured', unit, src })
+  }
   return {
+    ...(stoolSession ? {} : { note: NOT_A_STOOL_RECORD_NOTE }),
     bristol: field(M.stoolBristol, stool.bristol, '1', 'scores.bristolStoolScale'),
     bristolSource: stool.bristolSource,
     buoyancy: field(M.stoolBuoyancy, stool.buoyancy, '{class}', 'poo.buoyancy'),
@@ -1014,6 +1036,9 @@ export function getSession(ds: DerivedDataset, raw: unknown, opts: ToolOptions =
       type: sessionTypeOf(s.type),
       hasStool: s.hasStool,
       hasUrination: s.hasUrination,
+      // THE stool-presence rule (isStoolSession): hasStool, a Bristol type or a stool class.
+      // A stool record without it holds only timing or count rows and is not a stool.
+      stoolSession: isStoolSession(s),
       night: s.night,
       lateUpdate: s.lateUpdate,
       // Throne's own scores, validated against their documented ranges: an out-of-range

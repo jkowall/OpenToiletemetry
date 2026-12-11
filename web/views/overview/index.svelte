@@ -37,7 +37,13 @@
     ['Days meeting timing coverage', String(counts.met)],
     ['Of those, days with a volume for every void', `${counts.withVolumes} of ${counts.met}`],
     ['Days in observed gaps', String(dataset.days.filter(d => d.inGap).length)],
-    ['Voids with usable flow', dataset.coverage.flowCoverage === null ? null : fmtPercent(dataset.coverage.flowCoverage)],
+    // flowCoverage counts the pair only; avgFlowCoverage counts a usable average with or
+    // without a peak (H3). A file written before avgFlowCoverage existed omits that row.
+    ['Voids with average and peak flow', dataset.coverage.flowCoverage === null ? null : fmtPercent(dataset.coverage.flowCoverage)],
+    ...(dataset.coverage.avgFlowCoverage === undefined ? [] : [
+      ['Voids with average flow',
+        dataset.coverage.avgFlowCoverage === null ? null : fmtPercent(dataset.coverage.avgFlowCoverage)] as const,
+    ]),
     // H8: the device reports no flow when stool is present, so the share is also given
     // over voids from sessions without stool (only when there are voids with stool). Each
     // label names what it counts: the average and peak pair, and a usable average with or

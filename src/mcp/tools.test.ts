@@ -15,6 +15,7 @@ import {
 import { makeDataset } from './fixture.ts'
 import { derive } from '../derive/index.ts'
 import { realPeeOnly, realStoolOnly } from '../derive/real-shape.ts'
+import { M } from '../contracts/metric-ids.ts'
 import { UTC_SETTINGS } from '../derive/testing.ts'
 import { NON_AFFILIATION, WELLNESS_NOTE as LEGAL_WELLNESS_NOTE } from '../contracts/legal.ts'
 
@@ -488,7 +489,34 @@ describe('real-shaped sessions (F5, F12)', () => {
   it('a pee-only visit with a zero active-time.poo row has no stool record', () => {
     const s = (getSession(real, { id: 'real-pee-1' }) as Obj).session
     expect(s.stool).toBeNull()
+    expect(s.stoolSession).toBe(false)
     expect(s.voids).toHaveLength(1)
     expect(s.untrustedTextWithheld).toMatchObject({ userFeatures: 0, userSymptoms: 0 })
+  })
+
+  it('a timing-only stool record (hasStool false, active-time.poo > 0) never reports a measured stool active time', () => {
+    const pee = realPeeOnly({ id: 'real-pee-timing', startMs: Date.parse('2026-12-01T11:00:00Z'), userInputs: 'empty' })
+    pee.metrics = (pee.metrics ?? []).map((m) => (m.series === 'active-time.poo' ? { ...m, value: '30000000' } : m))
+    expect(pee.hasStool).toBe(false)
+    const ds2 = derive([pee], UTC_SETTINGS, { generatedAt: '2026-12-09T00:00:00Z', demo: true })
+    const derived = ds2.sessions[0]!
+    // derive keeps the record (positive timing) and withholds the metric (W1)
+    expect(derived.stool!.activeS).toBe(30)
+    expect(derived.metrics[M.stoolActiveTime]).toMatchObject({ v: null, reason: 'no stool in this session' })
+    const s = (getSession(ds2, { id: 'real-pee-timing' }) as Obj).session
+    expect(s.stoolSession).toBe(false)
+    expect(s.stool.note).toMatch(/not a stool session/)
+    // the registry's null and reason, not the raw 30 s from active-time.poo
+    expect(s.stool.activeS).toMatchObject({ v: null, reason: 'no stool in this session' })
+    expect(JSON.stringify(s.stool)).not.toMatch(/"v":30\b/)
+    const summary = (getSessions(ds2, {}) as Obj).sessions[0]
+    expect(summary.kinds).toMatchObject({ hasStool: false, stoolSession: false })
+  })
+
+  it('a real stool visit is a stool session and keeps its measured stool active time', () => {
+    const s = (getSession(real, { id: 'real-stool-1' }) as Obj).session
+    expect(s.stoolSession).toBe(true)
+    expect(s.stool.note).toBeUndefined()
+    expect(s.stool.activeS).toMatchObject({ v: 130, kind: 'measured' })
   })
 })

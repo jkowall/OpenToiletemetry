@@ -1,6 +1,7 @@
 // Release-gate wording in the rendered dashboard: readouts, coverage, trends and the flow lab.
 import type { DerivedDataset } from '../src/contracts/derived.ts'
 import { M } from '../src/contracts/metric-ids.ts'
+import { fmtPercent } from '#source/ui-core/lib/format.ts'
 import { demoDerivedJson, expect, openReplay, test } from './support.ts'
 
 test.use({ reducedMotion: 'reduce' })
@@ -27,6 +28,17 @@ test('release C4: the overview reports timing coverage and field completeness se
   await expect(coverage.first()).toContainText('Days meeting timing coverage')
   await expect(coverage.first()).toContainText('Of those, days with a volume for every void')
   await expect(page.locator('body')).not.toContainText('Days with complete coverage')
+})
+
+test('H3: the overview names the flow pair and the usable average as separate rows', async ({ page }) => {
+  const data = demoDerivedJson() as unknown as DerivedDataset
+  await page.goto('/#/')
+  const coverage = page.getByRole('region', { name: 'Coverage' }).or(page.locator('.window')).first()
+  const pair = coverage.locator('div', { has: page.locator('dt', { hasText: /^Voids with average and peak flow$/ }) })
+  const avg = coverage.locator('div', { has: page.locator('dt', { hasText: /^Voids with average flow$/ }) })
+  await expect(pair).toContainText(fmtPercent(data.coverage.flowCoverage))
+  await expect(avg).toContainText(fmtPercent(data.coverage.avgFlowCoverage))
+  await expect(coverage).not.toContainText('Voids with usable flow')
 })
 
 test('honesty F6: the prior median sits beside the value of the same day', async ({ page }) => {
