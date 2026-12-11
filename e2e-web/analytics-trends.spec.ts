@@ -116,3 +116,22 @@ test('a stale baseline cannot disclose an explicitly modeled day-level value', a
   await expect(legend.locator('li').filter({ hasText: 'Daily value' }).locator('[data-kind="derived"]')).toBeVisible()
   await expect(chart.locator('tbody tr').filter({ has: page.getByRole('cell', { name: valued.day, exact: true }) })).toContainText('(measured)')
 })
+
+test('the latest readout carries the note when photo or manual entries were left out', async ({ page }) => {
+  const ds = demoDerivedJson() as unknown as DerivedDataset
+  const id = 'toilet.day.seated_time'
+  const last = ds.days.at(-1)!
+  const note = '5 of 6 records are visits with a duration; 1 photo or manual entry is left out'
+  last.metrics[id] = { ...last.metrics[id]!, src: note }
+  await page.route('**/data/derived.json', r => r.fulfill({ json: ds }))
+  await page.goto('/#/trends?m=' + id)
+  const readouts = page.getByRole('definition').filter({ hasText: note })
+  await expect(page.getByTestId('latest-src')).toHaveText(note)
+  await expect(readouts).toHaveCount(1)
+})
+
+test('the latest readout has no note when nothing was left out', async ({ page }) => {
+  await page.goto('/#/trends?m=toilet.day.seated_time')
+  await expect(page.locator('dl.readouts')).toBeVisible()
+  await expect(page.getByTestId('latest-src')).toHaveCount(0)
+})

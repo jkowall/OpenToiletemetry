@@ -29,6 +29,18 @@ describe('session readouts', () => {
     expect(sessionDuration(session)).toEqual({ seconds: null, text: 'duration not measured', kind: null, reason })
   })
 
+  it('a derived photo entry reads "duration not measured" with the not-timed reason, never 0 s', () => {
+    const derived = derive([realAppImage()], UTC_SETTINGS, { generatedAt: '2026-12-09T00:00:00Z', demo: true })
+    const session = validateDataset(JSON.parse(JSON.stringify(derived))).sessions[0]!
+    expect(session.durationS).toBeNull()
+    expect(sessionDuration(session)).toEqual({
+      seconds: null,
+      text: 'duration not measured',
+      kind: null,
+      reason: 'not timed by the device (photo or manual entry)',
+    })
+  })
+
   it('shows one specific void with its reported modeled range', () => {
     const s = validateDataset({ schemaVersion: 1, registry: [], days: [], sessions: [{
       id: 'synthetic', voids: [

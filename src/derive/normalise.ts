@@ -10,7 +10,12 @@ import type {
   StoolRecord,
   VoidRecord,
 } from '../contracts/derived.ts'
-import { MAX_COLOR_SAMPLES, decimateEvenly } from '../contracts/derived.ts'
+import {
+  MAX_COLOR_SAMPLES,
+  NOT_TIMED_BY_DEVICE_REASON,
+  decimateEvenly,
+  isPhotoOrManualEntry,
+} from '../contracts/derived.ts'
 import type { Settings } from '../contracts/settings.ts'
 import {
   THRONE_SERIES as S,
@@ -593,8 +598,12 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
 
   // the exact difference of the two timestamps, converted to seconds and rounded once
   const elapsed = end !== null && endUsable ? elapsedSeconds(end, start) : null
-  const timestampDurationS: Fact<number> =
-    end === null
+  // A photo or manual entry was not timed by the device: its endTime repeats the start
+  // (F9), so end minus start is not a duration and is never read as 0 s (owner decision
+  // 2026-12-11). Checked first, so the reason is the same whatever the end time holds.
+  const timestampDurationS: Fact<number> = isPhotoOrManualEntry(raw.type)
+    ? missing(NOT_TIMED_BY_DEVICE_REASON)
+    : end === null
       ? missing('endTime missing or unparseable')
       : elapsed === null
         ? missing('endTime is before startTime')
@@ -696,7 +705,8 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
   const session: DerivedSession = {
     id,
     start: startIso,
-    // an unusable end repeats the start; durationS (null) is what says the end is unknown
+    // an unusable end repeats the start; durationS (null) is what says the end is unknown.
+    // A photo or manual entry keeps its usable end but has no durationS (not timed).
     end: endUsable ? new Date(end.ms).toISOString() : startIso,
     localDay: localDayOf(startMs, tz),
     localHour,

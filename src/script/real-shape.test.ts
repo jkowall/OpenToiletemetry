@@ -236,6 +236,20 @@ describe('H6: records the device did not produce say so', () => {
     expect(validateScript(script)).toEqual([])
   })
 
+  it('a derived photo entry has no session length: the HUD says "not measured", never 0 s', () => {
+    const s = byId('photo')
+    // contract change 2026-12-11: not timed by the device, so durationS is null
+    expect(s.durationS).toBeNull()
+    expect(s.metrics[M.sessionDuration]).toEqual({ v: null, reason: 'not timed by the device (photo or manual entry)' })
+    const script = compile(s, ctx)
+    expect(hud(script, M.sessionDuration)).toHaveLength(1)
+    expect(hud(script, M.sessionDuration)[0]).toMatchObject({ value: 'not measured' })
+    expect(hud(script, HUD_LOCAL.sessionClock)[0]!.value).toMatch(/^not measured/)
+    expect(Number.isFinite(script.durationS)).toBe(true)
+    expect(Number.isFinite(script.realDurationS)).toBe(true)
+    expect(validateScript(script)).toEqual([])
+  })
+
   it('a hand-built APP_IMAGE session of length 0 gets the same label', () => {
     const script = compile(
       makeSession({ type: 'APP_IMAGE', durationS: 0, stool: makeStool({ bristol: 5, timeToFirstS: null, activeEvacuationS: null }) }),

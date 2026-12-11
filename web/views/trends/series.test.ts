@@ -88,6 +88,27 @@ describe('daily trend presentation', () => {
   })
 })
 
+it('shows a day total\'s left-out note next to the number, and only when the value is shown', () => {
+  const id = 'toilet.day.seated_time'
+  const note = '2 of 3 records are visits with a duration; 1 photo or manual entry is left out'
+  const ds = validateDataset({
+    schemaVersion: 1, sessions: [], registry: [{ id, kind: 'derived', scope: 'day', trendable: true, unit: 's' }],
+    days: [
+      // 120 s + 140 s from the two device visits; the photo entry adds nothing.
+      { day: '2026-10-01', coverageOk: true, metrics: { [id]: { v: 260, src: note } } },
+      { day: '2026-10-02', coverageOk: true, metrics: { [id]: { v: 90 } } },
+      { day: '2026-10-03', coverageOk: true, metrics: { [id]: { v: null, reason: '1 of 2 sessions have no known duration', src: note } } },
+    ],
+  })
+  const [left, plain, missing] = dailyPoints(ds, ds.registry[0]!)
+  expect(left).toMatchObject({ value: 260, src: note })
+  expect(dayReading(left!, 's')).toBe('260 s (derived); ' + note)
+  expect(plain?.src).toBeNull()
+  expect(dayReading(plain!, 's')).toBe('90 s (derived)')
+  expect(missing?.src).toBeNull()
+  expect(dayReading(missing!, 's')).toBe('1 of 2 sessions have no known duration')
+})
+
 it('withholds a stale daily median when every source observation was explicitly withheld', () => {
   const id = 'session.duration'
   const ds = validateDataset({

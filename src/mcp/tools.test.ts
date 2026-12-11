@@ -16,7 +16,7 @@ import { makeDataset } from './fixture.ts'
 import { derive } from '../derive/index.ts'
 import { realPeeOnly, realStoolOnly } from '../derive/real-shape.ts'
 import { M } from '../contracts/metric-ids.ts'
-import { UTC_SETTINGS } from '../derive/testing.ts'
+import { UTC_SETTINGS, rawSession } from '../derive/testing.ts'
 import { NON_AFFILIATION, WELLNESS_NOTE as LEGAL_WELLNESS_NOTE } from '../contracts/legal.ts'
 
 const ds = makeDataset()
@@ -463,6 +463,22 @@ describe('round 2: aggregates, ordinal metrics, null durations and scores', () =
     expect(summary.timings.durationS).toMatchObject({ v: null, reason: expect.stringMatching(/unknown/) })
   })
 
+  it('a photo or manual entry has no duration because the device did not time it, never 0', () => {
+    for (const type of ['APP_IMAGE', 'manual']) {
+      const s = makeDataset()
+      s.sessions[0]!.type = type
+      s.sessions[0]!.durationS = null
+      const r = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session
+      expect(r.durationS, type).toEqual({
+        v: null,
+        kind: 'derived',
+        unit: 's',
+        src: 'endTime - startTime',
+        reason: 'not timed by the device (photo or manual entry)',
+      })
+    }
+  })
+
   it('returns a partial day total as null with its reason', () => {
     const s = makeDataset()
     s.days[4]!.metrics['urine.day.volume'] = { v: null, reason: 'incomplete: 1 of 3 voids has no volume' }
@@ -534,5 +550,27 @@ describe('real-shaped sessions (F5, F12)', () => {
     expect(s.stoolSession).toBe(true)
     expect(s.stool.note).toBeUndefined()
     expect(s.stool.activeS).toMatchObject({ v: 130, kind: 'measured' })
+  })
+})
+
+describe('get_daily carries the day value note (review of PR #3)', () => {
+  // by hand: 95 s + 125 s = 220 s; the photo entry at 12:00 is left out of the total
+  const at = (hm: string) => `2026-12-01T${hm}:00Z`
+  const visit = (id: string, hm: string, s: number) =>
+    rawSession({ id, startTime: at(hm), endTime: new Date(Date.parse(at(hm)) + s * 1000).toISOString() })
+  const photo = rawSession({ id: 'p1', type: 'APP_IMAGE', startTime: at('12:00'), endTime: at('12:00'), hasStool: true })
+  const note = '2 of 3 records are visits with a duration; 1 photo or manual entry is left out'
+
+  it('a total that left a photo entry out says so', () => {
+    const d = derive([visit('v1', '08:00', 95), photo, visit('v2', '10:00', 125)], UTC_SETTINGS, { generatedAt: '2026-12-09T00:00:00Z', demo: true })
+    const r = getDaily(d, { metricId: M.daySeatedTime }) as Obj
+    expect(r.days.find((x: Obj) => x.day === '2026-12-01')).toMatchObject({ day: '2026-12-01', v: 220, src: note })
+  })
+
+  it('a total that left nothing out carries no note', () => {
+    const d = derive([visit('v1', '08:00', 95), visit('v2', '10:00', 125)], UTC_SETTINGS, { generatedAt: '2026-12-09T00:00:00Z', demo: true })
+    const row = (getDaily(d, { metricId: M.daySeatedTime }) as Obj).days.find((x: Obj) => x.day === '2026-12-01')
+    expect(row).toMatchObject({ v: 220 })
+    expect(row).not.toHaveProperty('src')
   })
 })

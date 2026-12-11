@@ -13,6 +13,7 @@
  * derived.json must be valid JSON: no NaN/Infinity anywhere (use null + reason).
  */
 import type { ThroneMetric, ThroneScores, ThroneSession } from './throne.ts'
+import { knownSessionType } from './throne.ts'
 import type { DatasetSettings, Settings } from './settings.ts'
 
 export type MetricKind = 'measured' | 'derived' | 'modeled'
@@ -60,7 +61,11 @@ export interface MetricValue {
    * field but 'derived' when computed as end minus start).
    */
   kind?: MetricKind
-  /** Which input produced the value: a Throne series or field name, e.g. 'bathroomHabits.totalSessionTimeS'. */
+  /**
+   * Which input produced the value: a Throne series or field name, e.g.
+   * 'bathroomHabits.totalSessionTimeS'. On a labelled total it is instead a short prose note
+   * on what the total covers (see the round-two clarifications at the end of this file).
+   */
   src?: string
 }
 
@@ -220,7 +225,17 @@ export interface DerivedSession {
   /**
    * End minus start in seconds, always from the two timestamps. null when the end time is
    * missing or unusable: a missing duration is never reported as 0. Consumers that sum
-   * durations must treat a null as "unknown" and mark the total incomplete.
+   * durations must treat a null as "unknown" and mark the total incomplete, EXCEPT on a
+   * record where isPhotoOrManualEntry(type) is true: that record is left out of the sum
+   * (it is not a visit with a duration), as the day and lifetime time on the toilet do.
+   *
+   * CONTRACT CHANGE (2026-12-11, owner decision): also null on every record of a documented
+   * non-device type (APP_IMAGE, MANUAL; see isPhotoOrManualEntry), whatever its timestamps
+   * say. Such a record carries endTime equal to startTime because the device did not time
+   * it, so end minus start is not a duration; before this change it read as 0 s. The
+   * session.duration metric is null with NOT_TIMED_BY_DEVICE_REASON on the same records
+   * unless the vendor total (totalSessionS) exists. The day and lifetime time on the toilet
+   * leave these records out rather than treating them as unknown.
    */
   durationS: number | null
   /** bathroomHabits.totalSessionTimeS (or its series) when the vendor produced it, else null */
@@ -280,6 +295,23 @@ export function isStoolSession(s: Pick<DerivedSession, 'hasStool' | 'stool'>): b
       (st.diameter !== null && st.diameter !== undefined) ||
       (st.buoyancy !== null && st.buoyancy !== undefined))
   )
+}
+
+/**
+ * Why session.duration and DerivedSession.durationS are null on a photo or manual entry
+ * (contract change 2026-12-11): the device did not time the record, which is not 0 s.
+ */
+export const NOT_TIMED_BY_DEVICE_REASON = 'not timed by the device (photo or manual entry)'
+
+/**
+ * THE rule for a record the device did not time, shared by derive, MCP and the UI: true for
+ * a documented non-device type (APP_IMAGE, a photo logged in the app, or MANUAL), matched by
+ * knownSessionType (trimmed, upper case). THRONE_DEVICE, an unrecognised value and a
+ * missing type are false: an unrecognised type keeps the end-minus-start rule.
+ */
+export function isPhotoOrManualEntry(type: unknown): boolean {
+  const t = knownSessionType(type)
+  return t === 'APP_IMAGE' || t === 'MANUAL'
 }
 
 export interface DerivedDay {
@@ -441,12 +473,19 @@ export type DeriveFn = (
 /**
  * MORE CLARIFICATIONS (round two):
  *  - DerivedSession.end repeats start when the end time is unusable (durationS is null).
+ *    durationS is also null on a photo or manual entry (isPhotoOrManualEntry), whose end
+ *    is whatever the wire sent (normally the start).
  *  - Timestamps are EMITTED at millisecond precision; array order is authoritative for
  *    sub-millisecond ties (derive sorts with the full wire precision before emitting).
  *  - DerivedSession.scores holds validated values (null when out of the documented range).
  *  - A lifetime total built from incomplete inputs is a labelled subtotal: its `src` says
  *    how many observations contributed ("1250 of 1253 voids have a volume") and every
  *    consumer shows that text next to the number.
+ *  - CONTRACT CHANGE (2026-12-11): a day or lifetime time on the toilet that left photo or
+ *    manual entries out (isPhotoOrManualEntry) carries a `src` in the same "k of n" style,
+ *    "10 of 11 records are visits with a duration; 1 photo or manual entry is left out".
+ *    It is not a partial sum (those entries have no duration to add), and `src` is absent
+ *    when no entry was left out. Consumers show it next to the number like a subtotal text.
  *  - A day inside an observed gap (no sessions at all) has null day totals with the reason
  *    "no sessions recorded (observed gap)", not 0: no device use is not the same as zero.
  *  - BaselinePoint carries no kind; the provenance of a baseline series comes from

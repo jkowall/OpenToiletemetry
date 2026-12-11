@@ -64,6 +64,12 @@ export function defineMetric<I>(
  */
 export { isStoolSession } from '../../contracts/derived.ts'
 
+/**
+ * THE rule for a record the device did not time (APP_IMAGE, MANUAL) and the reason its
+ * duration is null; both live in the contract, re-exported here for the derive modules.
+ */
+export { isPhotoOrManualEntry, NOT_TIMED_BY_DEVICE_REASON } from '../../contracts/derived.ts'
+
 /** What the count metrics list as their inputs for the stool-presence rule. */
 export const STOOL_PRESENCE_INPUTS: readonly string[] = [
   'hasStool',
@@ -120,7 +126,10 @@ export interface VoidInput {
 
 export interface SessionFacts {
   totalSessionS: Fact<number>
-  /** end minus start; null when the end time is missing or before the start */
+  /**
+   * end minus start; null when the end time is missing or before the start, and on a photo
+   * or manual entry (isPhotoOrManualEntry), which the device did not time
+   */
   timestampDurationS: Fact<number>
   gutHealth: Fact<number>
   hydration: Fact<number>

@@ -2,7 +2,7 @@
 import { M } from '../../contracts/metric-ids.ts'
 import { MIN_VOIDS_FOR_FIT, MIN_VALID_VOID_ML } from '../../contracts/models.ts'
 import { THRONE_SERIES as S } from '../../contracts/throne.ts'
-import type { MetricDef, MetricValue } from '../../contracts/derived.ts'
+import type { DerivedSession, MetricDef, MetricValue } from '../../contracts/derived.ts'
 import { ExactSum, TOTAL_UNDERFLOW_REASON } from '../exact.ts'
 import { FIT_ADAPTATION_TEXT, MIN_RELATIVE_SPREAD_TEXT, fitQmax } from '../fit.ts'
 import { compareInstants, instantDiff, type Instant } from '../parse.ts'
@@ -15,6 +15,7 @@ import {
   STOOL_PRESENCE_TEXT,
   VOLUME_NOT_REPORTED_WITH_STOOL,
   defineMetric,
+  isPhotoOrManualEntry,
   isStoolSession,
   type DayInput,
   type MetricEntry,
@@ -147,6 +148,54 @@ function exactTotal(terms: Iterable<number>): MetricValue {
   return num(v, 'not computable')
 }
 
+/**
+ * The durations of the timed visits among `sessions`: a photo or manual entry whose
+ * session.duration is null (NOT_TIMED_BY_DEVICE_REASON) is not a visit with a duration and
+ * is left out (`untimed`), never counted as 0 s and never as an unknown duration. Every
+ * other session is a visit; one whose duration is null is `unknown`. Shared with the
+ * lifetime total.
+ */
+export function timedTotal(sessions: readonly Pick<DerivedSession, 'type' | 'metrics'>[]): {
+  known: number[]
+  visits: number
+  unknown: number
+  untimed: number
+} {
+  const known: number[] = []
+  let unknown = 0
+  let untimed = 0
+  for (const s of sessions) {
+    const d = numberOf(s.metrics[M.sessionDuration])
+    if (d !== null) known.push(d)
+    else if (isPhotoOrManualEntry(s.type)) untimed++
+    else unknown++
+  }
+  return { known, visits: known.length + unknown, unknown, untimed }
+}
+
+/** The registry text, shared with the lifetime total. */
+export const UNTIMED_LEFT_OUT_TEXT =
+  'Photo and manual entries (record type APP_IMAGE or MANUAL) were not timed by the device, so they are left out: they are not visits with a duration, and they are never counted as 0 s.'
+
+function entries(n: number): string {
+  return `${n} photo or manual ${n === 1 ? 'entry' : 'entries'}`
+}
+
+/** '; 2 photo or manual entries left out (not timed by the device)', or '' for none. */
+export function untimedNote(untimed: number): string {
+  return untimed > 0 ? `; ${entries(untimed)} left out (not timed by the device)` : ''
+}
+
+/**
+ * The `src` of a time total that left photo or manual entries out, in the "k of n" style of
+ * a lifetime subtotal (k contributed of n records), e.g. "1405 of 1416 records are visits
+ * with a duration; 11 photo or manual entries are left out".
+ */
+export function untimedSrc(visits: number, untimed: number): string {
+  const verb = untimed === 1 ? 'is' : 'are'
+  return `${visits} of ${visits + untimed} records are visits with a duration; ${entries(untimed)} ${verb} left out`
+}
+
 /** Gaps in hours between consecutive stool sessions, dropping gaps that span an inGap run. */
 export function stoolGapsHours(stools: readonly WindowStool[], gapBetween: DayInput['gapBetween']): number[] {
   const out: number[] = []
@@ -180,20 +229,22 @@ export const DAY_METRICS: readonly MetricEntry<DayInput>[] = [
       label: 'Time on the toilet',
       unit: 's',
       description:
-        'Sum of session durations that day. Unavailable when any visit of the day has an unknown duration: a partial sum is never shown as the day total. A single day without visits is a true 0; a day inside an observed gap (2 or more empty days in a row) is unavailable, because no recorded use is not zero use.',
-      formula: 'sum of `session.duration` over the sessions of the day',
-      inputs: [M.sessionDuration],
-      guard: 'not inside an observed gap; every session of the day has a known duration (0 for a single day without sessions)',
+        `Sum of session durations that day. ${UNTIMED_LEFT_OUT_TEXT} Unavailable when any other visit of the day has an unknown duration: a partial sum is never shown as the day total. A day whose only records are photo or manual entries is unavailable, not 0. A single day without visits is a true 0; a day inside an observed gap (2 or more empty days in a row) is unavailable, because no recorded use is not zero use.`,
+      formula: 'sum of `session.duration` over the sessions of the day, leaving out photo and manual entries that have no duration',
+      inputs: [M.sessionDuration, 'type'],
+      guard:
+        'not inside an observed gap; every session of the day that is not an untimed photo or manual entry has a known duration, and at least one does when the day has records (0 for a single day without sessions)',
     },
     (i) => {
-      const known: number[] = []
-      for (const s of i.sessions) {
-        const d = numberOf(s.metrics[M.sessionDuration])
-        if (d !== null) known.push(d)
+      const t = timedTotal(i.sessions)
+      if (t.unknown > 0) {
+        return none(`${t.unknown} of ${t.visits} sessions have no known duration${untimedNote(t.untimed)}`)
       }
-      const unknown = i.sessions.length - known.length
-      if (unknown > 0) return none(`${unknown} of ${i.sessions.length} sessions have no known duration`)
-      return exactTotal(known)
+      if (t.visits === 0 && t.untimed > 0) {
+        return none(`no visits timed by the device this day${untimedNote(t.untimed)}`)
+      }
+      const total = exactTotal(t.known)
+      return total.v !== null && t.untimed > 0 ? { ...total, src: untimedSrc(t.visits, t.untimed) } : total
     },
   ),
   dayTotal(
