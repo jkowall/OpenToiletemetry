@@ -136,6 +136,13 @@ describe('real-shape sessions in the session views (H1, H3, H6, H8)', () => {
     expect(voidFlowNote(byId('pee'), noFlow)).toBe('The record has no usable pair of average and peak flow measurements.')
   })
 
+  it('H8: a void in a stool session says the same without the hasUrination flag, as the overview and flow lab count it', () => {
+    // a void can exist without hasUrination (a positive active-time.pee, a colour or an
+    // osmolality row); isStoolSession alone decides, as in stoolFreeFlowCoverage and flowStudy
+    const s = { ...byId('combined'), hasUrination: false }
+    expect(voidFlowNote(s, s.voids[0]!)).toBe(NO_FLOW_WITH_STOOL)
+  })
+
   it('H3: an average without a peak is shown as Average flow, measured', () => {
     const s = byId('pee-avg-only')
     const v = s.voids[0]!

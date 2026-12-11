@@ -8,7 +8,7 @@ import { integrateCurveRange, SIM_DT, tickForTime, urineRateAt } from '../src/co
 import { compileForDataset } from '#source/ui-core/replay/compile.ts'
 import { realTimeAt } from '#source/ui-core/replay/describe.ts'
 import { DoubleSide, MeshBasicMaterial, PerspectiveCamera, Plane, Raycaster, Scene, Vector3, WebGLRenderer } from 'three'
-import { activeCaptions, narrativeScript } from '../web/lib/narrative.ts'
+import { activeCaptions, GAP_CAPTION_TEXT, narrativeScript } from '../web/lib/narrative.ts'
 import { cameraForScene, placeCamera } from '../web/stage/camera.ts'
 import { presetCutaway } from '../web/replay/cutaway.ts'
 import { maxFlightTime, urinePath } from '../web/stage/jet.ts'
@@ -414,7 +414,7 @@ export function inspectMatterPixels(dataset: DerivedDataset) {
         const target = tickForTime(sourceT, physical.durationS)
         while (tick < target) { solver.step(); tick++ }
         const snap = solver.snapshot()
-        const pause = activeCaptions(story, mid).some(c => c.text.startsWith('Flow pause') && c.kind === 'modeled')
+        const pause = activeCaptions(story, mid).some(c => c.text === GAP_CAPTION_TEXT && c.kind === 'modeled')
         function paintStream(frame = snap) {
           matter.update(frame, physical, geometry, 'high', false, 1, rings, frame.bowl.waterLevel, camera, height)
           for (const mesh of matter.group.children) {

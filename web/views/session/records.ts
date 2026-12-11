@@ -129,12 +129,14 @@ export function stoolObservation(s: DerivedSession): StoolRecord | null {
  * The note under a void in RecordDetail. A combined visit (stool and urination) has no
  * flow or volume because the device does not report them there, which is said plainly so it
  * does not read as a failed measurement (H8). An average without a peak is usable (H3).
+ * The gate is isStoolSession alone, the same rule the overview and flow lab use to set these
+ * voids apart: the void itself shows urination, even when hasUrination is not set (a void
+ * can come from a positive active-time.pee, a colour row or an osmolality row).
  */
-export function voidFlowNote(s: Pick<DerivedSession, 'hasStool' | 'hasUrination' | 'stool'>, v: VoidRecord): string {
+export function voidFlowNote(s: Pick<DerivedSession, 'hasStool' | 'stool'>, v: VoidRecord): string {
   if (v.flowAvailable) return 'Flow measurements are usable for this void.'
   if (v.avgFlowAvailable) return 'Peak flow was not reported; average flow is usable.'
-  const combined = s.hasUrination === true && isStoolSession(s)
-  if (combined && v.volumeMl === null && v.qAvgMlS === null && v.qMaxMlS === null) return NO_FLOW_WITH_STOOL
+  if (isStoolSession(s) && v.volumeMl === null && v.qAvgMlS === null && v.qMaxMlS === null) return NO_FLOW_WITH_STOOL
   return 'The record has no usable pair of average and peak flow measurements.'
 }
 

@@ -14,8 +14,10 @@ export function flowStudy(dataset: DerivedDataset) {
   let total = 0
   let usable = 0
   // H8: the device never reports flow for urination in a visit that also has stool, so the
-  // same share is also given over voids from sessions without stool.
-  const withoutStool = { total: 0, usable: 0 }
+  // same share is also given over voids from sessions without stool. `usable` is the average
+  // and peak pair (the Qmax fit needs it); `avgUsable` is a usable average with or without a
+  // peak, the voids RecordDetail calls usable (H3).
+  const withoutStool = { total: 0, usable: 0, avgUsable: 0 }
   let withStool = 0
   let excludedFitInput = false
   const activeTimes = new Map<string, MetricValue>()
@@ -33,12 +35,15 @@ export function flowStudy(dataset: DerivedDataset) {
       const peak = measured(v, M.urineFlowMax, v.qMaxMlS)
       const volumeMl = measured(v, M.urineVolume, v.volumeMl)
       const flowAvailable = v.flowAvailable && avg !== null && peak !== null && avg > 0 && avg <= peak
+      const avgFlowAvailable = flowAvailable ||
+        ((v.avgFlowAvailable ?? false) && avg !== null && avg > 0 && (peak === null || avg <= peak))
       total++
       if (flowAvailable) usable++
       if (stool) withStool++
       else {
         withoutStool.total++
         if (flowAvailable) withoutStool.usable++
+        if (avgFlowAvailable) withoutStool.avgUsable++
       }
       if (v.flowAvailable && (v.volumeMl ?? 0) >= MIN_VALID_VOID_ML && (!flowAvailable || volumeMl === null)) excludedFitInput = true
       const residual = v.metrics[M.urineQmaxResidualZ]

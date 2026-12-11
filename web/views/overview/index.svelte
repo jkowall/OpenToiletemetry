@@ -39,9 +39,15 @@
     ['Days in observed gaps', String(dataset.days.filter(d => d.inGap).length)],
     ['Voids with usable flow', dataset.coverage.flowCoverage === null ? null : fmtPercent(dataset.coverage.flowCoverage)],
     // H8: the device reports no flow when stool is present, so the share is also given
-    // over voids from sessions without stool (only when there are voids with stool).
-    ...(stoolFree.withStool ? [['Of voids in sessions without stool, with usable flow',
-      stoolFree.share === null ? null : fmtPercent(stoolFree.share)] as const] : []),
+    // over voids from sessions without stool (only when there are voids with stool). Each
+    // label names what it counts: the average and peak pair, and a usable average with or
+    // without a peak (H3: about 18% of real flow voids have no peak).
+    ...(stoolFree.withStool ? [
+      ['Of voids in sessions without stool, with average and peak flow',
+        stoolFree.share === null ? null : fmtPercent(stoolFree.share)] as const,
+      ['Of voids in sessions without stool, with average flow',
+        stoolFree.avgShare === null ? null : fmtPercent(stoolFree.avgShare)] as const,
+    ] : []),
   ])
 </script>
 

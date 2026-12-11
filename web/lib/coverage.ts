@@ -39,20 +39,31 @@ export function coverageCounts(days: readonly Pick<DerivedDay, 'coverageOk' | 'i
 
 /**
  * Flow coverage over voids from sessions without stool (H8). The overall ratio stays as it
- * is; this second figure excludes the voids where the device never reports flow, so a low
- * overall share is not read as a capture problem. `usable` counts the valid pair
- * (flowAvailable), the same rule as DerivedDataset.coverage.flowCoverage.
+ * is; these figures exclude the voids where the device never reports flow, so a low overall
+ * share is not read as a capture problem. Two counts, each labelled with what it counts:
+ * - `usable` (`share`): the average and peak pair (flowAvailable), the same rule as
+ *   DerivedDataset.coverage.flowCoverage;
+ * - `avgUsable` (`avgShare`): a usable average with or without a peak (avgFlowAvailable),
+ *   the same rule as DerivedDataset.coverage.avgFlowCoverage. About 18% of real flow voids
+ *   have an average and no peak; RecordDetail calls their average usable (H3), so this share
+ *   counts them too. flowAvailable implies avgFlowAvailable, which covers older files.
  */
 export function stoolFreeFlowCoverage(sessions: readonly Pick<DerivedSession, 'hasStool' | 'stool' | 'voids'>[]) {
   let total = 0
   let usable = 0
+  let avgUsable = 0
   let withStool = 0
   for (const s of sessions) {
     if (isStoolSession(s)) { withStool += s.voids.length; continue }
     for (const v of s.voids) {
       total++
       if (v.flowAvailable) usable++
+      if (v.flowAvailable || v.avgFlowAvailable) avgUsable++
     }
   }
-  return { total, usable, withStool, share: total === 0 ? null : usable / total }
+  return {
+    total, usable, avgUsable, withStool,
+    share: total === 0 ? null : usable / total,
+    avgShare: total === 0 ? null : avgUsable / total,
+  }
 }
