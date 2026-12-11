@@ -16,6 +16,7 @@ import {
   type ThroneScores,
   type ThroneSession,
 } from '../contracts/throne.ts'
+import { hexToLab, summariseLab, type Lab } from './color.ts'
 import { SESSION_METRICS } from './metrics/session.ts'
 import type { SessionFacts, SessionInput, VoidFacts, VoidInput } from './metrics/types.ts'
 import { VOID_METRICS } from './metrics/void.ts'
@@ -305,19 +306,123 @@ interface BuiltVoid {
   at: Instant
 }
 
-/** Per-void series matched one-to-one by rank with the urine.volume rows. */
+/**
+ * Per-void series matched one-to-one by rank with the urine.volume rows. urine.color.avg
+ * is NOT one of them: it is a within-void series of samples (F3), assigned to voids by
+ * time window (voidColours).
+ */
 const PER_VOID = {
   qAvgMlS: S.urineFlowAvg,
   qMaxMlS: S.urineFlowMax,
   activeS: S.activeTimePee,
   osmolality: S.urineOsmolality,
-  colorHex: S.urineColor,
 } as const
+
+/** The colour facts of one void. */
+interface VoidColour {
+  hex: Fact<string>
+  lab: Fact<Lab>
+}
+
+function colourMissing(reason: string, isAbsent = false): VoidColour {
+  return isAbsent ? { hex: absent(reason), lab: absent(reason) } : { hex: missing(reason), lab: missing(reason) }
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
+/**
+ * Summarise the colour samples of one void: every row is parsed with normaliseHex and the
+ * invalid ones are skipped. The void colour (hex) is the medoid, the sample nearest the
+ * per-channel CIELAB median, so it is a colour the device reported; `lab` is the median
+ * itself. Null only when no sample is valid. `windowNote` says how many rows fell outside
+ * the void window, for the provenance ('' when none did).
+ */
+function summariseColour(rows: readonly Row[], windowNote: string): VoidColour {
+  const series = S.urineColor
+  const valid: { hex: string; lab: Lab }[] = []
+  for (const r of rows) {
+    const hex = normaliseHex(r.value)
+    const lab = hex === null ? null : hexToLab(hex)
+    if (hex !== null && lab !== null) valid.push({ hex, lab })
+  }
+  const summary = summariseLab(valid.map((v) => v.lab))
+  if (summary === null) return colourMissing(`${series}: 0 valid of ${plural(rows.length, 'sample')}`)
+  const counts =
+    valid.length === rows.length ? plural(rows.length, 'sample') : `${valid.length} valid of ${plural(rows.length, 'sample')}`
+  const window = windowNote === '' ? '' : `; ${windowNote}`
+  return {
+    hex: fact(valid[summary.medoid]!.hex, `${series} (medoid of ${counts}${window})`),
+    lab: fact(summary.median, `${series} (CIELAB median of ${counts}${window})`),
+  }
+}
+
+/**
+ * Assign the urine.color.avg samples to the voids by TIME WINDOW, never by rank
+ * (VOID CONSTRUCTION). Rows are in (timestamp, index) order.
+ *  - one void: every row in (start, end]. When none falls inside, every row is used and
+ *    the count is recorded in the provenance.
+ *  - several voids: void k takes the rows in [at_k, at_{k+1}) of the urine.volume
+ *    instants; the last window runs to the end, inclusive. Rows outside every window are
+ *    ignored. When a volume instant is unparseable or two are equal, the rows cannot be
+ *    split and the colour is null on every void.
+ * An unusable end leaves the last window open.
+ */
+function voidColours(
+  table: SeriesTable,
+  count: number,
+  volumeRows: readonly Row[],
+  start: Instant,
+  end: Instant | null,
+): VoidColour[] {
+  const series = S.urineColor
+  const rows = table.rows(series)
+  if (rows.length === 0) return Array.from({ length: count }, () => colourMissing(`${series} not present`, true))
+  const beforeEnd = (r: Row) => end === null || compareInstants(r.at, end) <= 0
+
+  if (count === 1) {
+    const inside = rows.filter((r) => Number.isFinite(r.at.ms) && compareInstants(r.at, start) > 0 && beforeEnd(r))
+    if (inside.length === 0) return [summariseColour(rows, `none inside the visit window, so the ${plural(rows.length, 'row')} outside it ${rows.length === 1 ? 'was' : 'were'} used`)]
+    const out = rows.length - inside.length
+    return [summariseColour(inside, out === 0 ? '' : `${plural(out, 'row')} outside the visit window ignored`)]
+  }
+
+  const instants = volumeRows.map((r) => r.at)
+  const splittable =
+    instants.every((at) => Number.isFinite(at.ms)) &&
+    instants.every((at, k) => k === 0 || compareInstants(instants[k - 1]!, at) < 0)
+  if (!splittable) {
+    return Array.from({ length: count }, () =>
+      colourMissing(`${series} rows cannot be split between voids (the urine.volume instants are missing or equal)`),
+    )
+  }
+  const windows: Row[][] = instants.map(() => [])
+  let outside = 0
+  for (const r of rows) {
+    let k = -1
+    if (Number.isFinite(r.at.ms) && beforeEnd(r)) {
+      for (let j = instants.length - 1; j >= 0; j--) {
+        if (compareInstants(r.at, instants[j]!) >= 0) {
+          k = j
+          break
+        }
+      }
+    }
+    if (k < 0) outside++
+    else windows[k]!.push(r)
+  }
+  const note = outside === 0 ? '' : `${plural(outside, 'row')} outside every void window ignored`
+  return windows.map((w) =>
+    w.length === 0 ? colourMissing(`no ${series} rows in this void window`) : summariseColour(w, note),
+  )
+}
 
 function buildVoidFacts(
   table: SeriesTable,
   sessionId: string,
   start: Instant,
+  end: Instant | null,
   hasUrination: boolean,
 ): BuiltVoid[] {
   const volumeRows = table.rows(S.urineVolume)
@@ -337,12 +442,7 @@ function buildVoidFacts(
     const r = matchedRow(series, k)
     return isRow(r) ? numericFact(series, r.value) : r
   }
-  const colour = (series: string, k: number): Fact<string> => {
-    const r = matchedRow(series, k)
-    if (!isRow(r)) return r
-    const v = normaliseHex(r.value)
-    return v === null ? missing(`${series} value is not valid`) : fact(v, series)
-  }
+  const colours = voidColours(table, count, volumeRows, start, end)
 
   const out: BuiltVoid[] = []
   for (let k = 0; k < count; k++) {
@@ -367,7 +467,8 @@ function buildVoidFacts(
       qMaxMlS: numeric(PER_VOID.qMaxMlS, k),
       activeS: numeric(PER_VOID.activeS, k),
       osmolality: numeric(PER_VOID.osmolality, k),
-      colorHex: colour(PER_VOID.colorHex, k),
+      colorHex: colours[k]!.hex,
+      colorLab: colours[k]!.lab,
     }
     const qAvg = facts.qAvgMlS.value
     const qMax = facts.qMaxMlS.value
@@ -473,7 +574,7 @@ export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): Nor
           : fact(elapsed.value, 'endTime-startTime')
 
   // voids first: the urination active time of the visit is the sum over its voids
-  const voidFacts = buildVoidFacts(table, id, start, hasUrination)
+  const voidFacts = buildVoidFacts(table, id, start, endUsable ? end : null, hasUrination)
 
   const facts: SessionFacts = {
     totalSessionS: firstOf(

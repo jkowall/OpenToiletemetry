@@ -79,11 +79,19 @@ export type Buoyancy = 'sinking' | 'floating' | 'mixed'
  *    evidence of a void: the API sends active-time.pee = '0' on stool-only visits and on
  *    visits with neither activity. A combined visit (stool and urination) carries colour
  *    and osmolality but no volume, so it still gets its one void.
- *  - Every other per-void series (urine.flow.avg, urine.flow.max, osmolality, colour,
- *    active-time.pee) is matched ONE-TO-ONE BY RANK: if it has exactly |V| rows (or
+ *  - The one-row per-void series (urine.flow.avg, urine.flow.max, osmolality,
+ *    active-time.pee) are matched ONE-TO-ONE BY RANK: if a series has exactly |V| rows (or
  *    exactly 1 row when there is exactly 1 void), the k-th row in (timestamp, index) order
  *    belongs to the k-th void. Any other count is ambiguous: that field is null on every
  *    void of the session. A row is never shared between voids. Raw rows stay in rawSeries.
+ *  - urine.color.avg is a WITHIN-VOID SERIES (up to about 490 samples strictly inside the
+ *    visit), never rank-matched. Rows are assigned BY TIME WINDOW: with one void, the rows
+ *    in (startTime, endTime] (all rows when none falls inside); with several, void k takes
+ *    [at_k, at_{k+1}) of the volume instants and the last window ends at endTime inclusive.
+ *    Unparseable or equal volume instants: the colour is null on every void. Invalid
+ *    samples are skipped. colorHex is the MEDOID (the valid sample nearest the per-channel
+ *    CIELAB median), a colour the device reported; urine.color.b_star is the b* of the
+ *    median itself. Every row stays in rawSeries.
  */
 export interface VoidRecord {
   /** stable key: `${sessionId}#v${index}` */
@@ -98,7 +106,10 @@ export interface VoidRecord {
   activeS: number | null
   /** Throne's optical estimate; unit as delivered (believed mOsm/kg, unverified) */
   osmolality: number | null
-  /** normalised '#rrggbb' lowercase, or null */
+  /**
+   * normalised '#rrggbb' lowercase, or null: the medoid of the void's urine.color.avg
+   * samples (VOID CONSTRUCTION), so always one of the colours the device reported
+   */
   colorHex: string | null
   /** true when qAvgMlS > 0, qMaxMlS > 0 and qAvgMlS <= qMaxMlS */
   flowAvailable: boolean

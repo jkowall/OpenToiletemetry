@@ -401,6 +401,23 @@ describe('real-shaped sessions: zero activity rows (F5, F11) and stool active ti
     }
   })
 
+  it('3 real pee-only visits in a day give a void b* each and a day b* median (H2)', () => {
+    const ds = derive(
+      [
+        realPeeOnly({ id: 'p1', startMs: at('2026-12-01T08:00:00Z'), colourRows: 300 }),
+        realPeeOnly({ id: 'p2', startMs: at('2026-12-01T12:00:00Z'), colourRows: 120 }),
+        realCombined({ id: 'c1', startMs: at('2026-12-01T16:00:00Z'), colourRows: 200 }),
+      ],
+      UTC_SETTINGS,
+      OPTS,
+    )
+    const bs = ds.sessions.map((s) => s.voids[0]!.metrics[M.urineColorBStar]!.v)
+    for (const b of bs) expect(typeof b).toBe('number')
+    for (const s of ds.sessions) expect(s.voids[0]!.colorHex).toMatch(/^#[0-9a-f]{6}$/)
+    const day = ds.days[0]!.metrics[M.dayColorBStarMedian]!
+    expect(day.v).toBeCloseTo([...(bs as number[])].sort((x, y) => x - y)[1]!, 12)
+  })
+
   it('one of every real shape derives without NaN and with no phantom record', () => {
     const ds = derive(realShapeSet(), UTC_SETTINGS, OPTS)
     for (const [path, x] of collectNumbers(ds)) expect(Number.isFinite(x), path).toBe(true)

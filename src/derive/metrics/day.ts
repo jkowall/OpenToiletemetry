@@ -293,7 +293,8 @@ export const DAY_METRICS: readonly MetricEntry<DayInput>[] = [
       id: M.dayColorBStarMedian,
       label: 'Median colour yellowness (b*)',
       unit: '1',
-      description: 'Median CIELAB b* of the day voids.',
+      description:
+        'Median CIELAB b* of the day voids. Each void b* is itself read from the CIELAB median of that void urine.color.avg samples, so this is a median of per-void medians.',
       formula: 'median over voids',
       inputs: [M.urineColorBStar],
       guard: 'at least 1 value',

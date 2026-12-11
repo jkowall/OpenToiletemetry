@@ -94,9 +94,11 @@ export interface ThroneErrorBody {
 }
 
 /**
- * Documented metric series. IMPORTANT UNKNOWN: whether a series can appear more
- * than once per session (for example one urine.volume per void). All code must
- * handle 0, 1 or many rows per series.
+ * Documented metric series. Rows per session, as seen on the real account (probe F3):
+ * urine.color.avg is a within-void series of up to about 490 '#rrggbb' samples strictly
+ * inside (startTime, endTime]; every other series has one row at startTime (bss and
+ * gut-health.score occasionally a second one inside the visit). The API does not document
+ * this, so all code must still handle 0, 1 or many rows per series.
  *
  * Units: active-time.* are MICROSECONDS; bathroom-habits.*-s are SECONDS.
  */

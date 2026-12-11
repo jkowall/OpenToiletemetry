@@ -13,6 +13,7 @@ import type {
   VoidRecord,
 } from '../../contracts/derived.ts'
 import { M } from '../../contracts/metric-ids.ts'
+import type { Lab } from '../color.ts'
 import type { Instant } from '../parse.ts'
 import type { Fact } from '../values.ts'
 
@@ -88,7 +89,13 @@ export interface VoidFacts {
   qMaxMlS: Fact<number>
   activeS: Fact<number>
   osmolality: Fact<number>
+  /** the medoid of the void's urine.color.avg samples: a colour the device reported */
   colorHex: Fact<string>
+  /**
+   * the per-channel CIELAB median of the same samples (derived); its src states how many
+   * samples were summarised, how many were valid and how many fell outside the void window
+   */
+  colorLab: Fact<Lab>
 }
 
 export interface VoidInput {

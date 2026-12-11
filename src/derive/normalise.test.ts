@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { M } from '../contracts/metric-ids.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
 import { isStoolSession } from '../contracts/derived.ts'
-import { normaliseSession } from './index.ts'
+import { hexToLab, normaliseSession } from './index.ts'
 import {
+  REAL_MAX_COLOUR_ROWS,
   realAppImage,
   realCombined,
   realNeither,
@@ -467,5 +468,165 @@ describe('presence evidence on real-shaped sessions (F5, F11, F12)', () => {
     expect(unknown.voids).toEqual([])
     expect(unknown.stool).toBeNull()
     for (const [path, x] of collectNumbers([photo, unknown])) expect(Number.isFinite(x), path).toBe(true)
+  })
+})
+
+describe('urine colour is a within-void series (H2, F3)', () => {
+  const base = Date.parse(T0)
+  /** a wire timestamp `s` seconds after T0 (the rawSession start; its end is T0 + 120 s) */
+  const at = (s: number) => new Date(base + Math.round(s * 1000)).toISOString()
+  const colourRows = (n: number, hex: string | ((k: number) => string), from = 1, to = 100) =>
+    Array.from({ length: n }, (_, k) =>
+      metric('urine.color.avg', typeof hex === 'string' ? hex : hex(k), at(from + ((to - from) * k) / Math.max(1, n - 1))),
+    )
+  const bStar = (s: ReturnType<typeof norm>, k = 0) => s.voids[k]!.metrics[M.urineColorBStar]!
+  const labMedianB = (hexes: string[]) => {
+    const bs = hexes.map((h) => hexToLab(h)!.b).sort((x, y) => x - y)
+    const mid = bs.length >> 1
+    return bs.length % 2 === 1 ? bs[mid]! : (bs[mid - 1]! + bs[mid]!) / 2
+  }
+
+  it('one volume row and 300 colour rows inside the visit give the colour and a b*', () => {
+    const s = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0), ...colourRows(300, '#E0C060')] })
+    expect(s.voids).toHaveLength(1)
+    expect(s.voids[0]!.colorHex).toBe('#e0c060')
+    expect(bStar(s).v).toBeCloseTo(hexToLab('#e0c060')!.b, 12)
+    expect(bStar(s).src).toBe('urine.color.avg (CIELAB median of 300 samples)')
+    // every raw row stays available
+    expect(s.rawSeries['urine.color.avg']).toHaveLength(300)
+  })
+
+  it('a combined visit (no volume, 200 colour rows, osmolality) gets a colour', () => {
+    const s = norm({
+      hasStool: true,
+      hasUrination: true,
+      metrics: [metric('urine.osmolality.max-estimate', '610', T0), metric('bss', '4', T0), ...colourRows(200, '#d4b13c')],
+    })
+    expect(s.voids).toHaveLength(1)
+    expect(s.voids[0]!.volumeMl).toBeNull()
+    expect(s.voids[0]!.colorHex).toBe('#d4b13c')
+    expect(bStar(s).v).not.toBeNull()
+    const r = normaliseSession(realCombined({ colourRows: 200 }), UTC_SETTINGS)!
+    expect(r.voids[0]!.colorHex).toMatch(/^#[0-9a-f]{6}$/)
+    expect(r.voids[0]!.metrics[M.urineColorBStar]!.v).not.toBeNull()
+  })
+
+  it('a few invalid rows among 300 are skipped, not fatal', () => {
+    const s = norm({
+      hasUrination: true,
+      metrics: [
+        metric('urine.volume', '250', T0),
+        ...colourRows(300, (k) => (k % 60 === 7 ? ['bad', '', '#12', 'yellow', '123'][k % 5]! : '#e0c060')),
+      ],
+    })
+    expect(s.voids[0]!.colorHex).toBe('#e0c060')
+    expect(bStar(s).v).toBeCloseTo(hexToLab('#e0c060')!.b, 12)
+    expect(bStar(s).src).toBe('urine.color.avg (CIELAB median of 295 valid of 300 samples)')
+  })
+
+  it('only invalid rows give a null colour with the count in the reason', () => {
+    const s = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0), ...colourRows(4, 'yellowish')] })
+    expect(s.voids[0]!.colorHex).toBeNull()
+    expect(bStar(s)).toEqual({ v: null, reason: 'urine.color.avg: 0 valid of 4 samples' })
+  })
+
+  it('with mixed colours, b* is the b of the Lab median and the colour is the medoid sample', () => {
+    // in time order; the first and the last rows are the extremes
+    const hexes = ['#fff4c0', '#f2dc8a', '#e8d87a', '#e0c060', '#d4b13c', '#c98a2e', '#a0601a']
+    const s = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0), ...colourRows(hexes.length, (k) => hexes[k]!)] })
+    const b = bStar(s).v as number
+    expect(b).toBeCloseTo(labMedianB(hexes), 12)
+    expect(b).not.toBeCloseTo(hexToLab(hexes[0]!)!.b, 3)
+    expect(b).not.toBeCloseTo(hexToLab(hexes[hexes.length - 1]!)!.b, 3)
+    // the medoid is a sample the device reported, the one nearest the per-channel median
+    expect(hexes).toContain(s.voids[0]!.colorHex)
+    expect(s.voids[0]!.colorHex).toBe('#e0c060')
+    // order does not matter: the same samples shuffled give the same summary
+    const shuffled = [3, 6, 0, 5, 1, 4, 2].map((k) => hexes[k]!)
+    const t = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0), ...colourRows(7, (k) => shuffled[k]!)] })
+    expect(t.voids[0]!.colorHex).toBe('#e0c060')
+    expect(bStar(t).v).toBeCloseTo(b, 12)
+  })
+
+  it('out-of-window rows are ignored when in-window rows exist, and counted', () => {
+    const s = norm({
+      hasUrination: true,
+      metrics: [
+        metric('urine.volume', '250', T0),
+        // at the start (not strictly inside), and after the end
+        metric('urine.color.avg', '#a0601a', T0),
+        metric('urine.color.avg', '#a0601a', at(121)),
+        metric('urine.color.avg', '#a0601a', 'not a time'),
+        ...colourRows(10, '#f2dc8a', 5, 60),
+      ],
+    })
+    expect(s.voids[0]!.colorHex).toBe('#f2dc8a')
+    expect(bStar(s).v).toBeCloseTo(hexToLab('#f2dc8a')!.b, 12)
+    expect(bStar(s).src).toBe('urine.color.avg (CIELAB median of 10 samples; 3 rows outside the visit window ignored)')
+    // the end itself is inside the window
+    const e = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0), metric('urine.color.avg', '#d4b13c', at(120))] })
+    expect(e.voids[0]!.colorHex).toBe('#d4b13c')
+  })
+
+  it('a single row at the start (the legacy one-row shape) is still used, and says so', () => {
+    const s = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0), metric('urine.color.avg', '#e8d87a', T0)] })
+    expect(s.voids[0]!.colorHex).toBe('#e8d87a')
+    expect(bStar(s).src).toBe('urine.color.avg (CIELAB median of 1 sample; none inside the visit window, so the 1 row outside it was used)')
+  })
+
+  it('two voids: rows are split by the volume instants, never by rank', () => {
+    const s = norm({
+      hasUrination: true,
+      metrics: [
+        metric('urine.volume', '200', at(10)),
+        metric('urine.volume', '150', at(60)),
+        metric('urine.color.avg', '#a0601a', at(5)), // before the first void: ignored
+        ...colourRows(5, '#f2dc8a', 10, 50), // void 0 window [10 s, 60 s)
+        ...colourRows(3, '#c98a2e', 60, 110), // void 1 window [60 s, end]
+        metric('urine.color.avg', '#a0601a', at(130)), // after the end: ignored
+      ],
+    })
+    expect(s.voids.map((v) => v.colorHex)).toEqual(['#f2dc8a', '#c98a2e'])
+    expect(bStar(s, 0).src).toBe('urine.color.avg (CIELAB median of 5 samples; 2 rows outside every void window ignored)')
+    expect(bStar(s, 1).v).toBeCloseTo(hexToLab('#c98a2e')!.b, 12)
+  })
+
+  it('two voids: a window without rows gets a reason; the other void keeps its colour', () => {
+    const s = norm({
+      hasUrination: true,
+      metrics: [metric('urine.volume', '200', at(10)), metric('urine.volume', '150', at(60)), ...colourRows(4, '#f2dc8a', 70, 100)],
+    })
+    expect(s.voids[0]!.colorHex).toBeNull()
+    expect(bStar(s, 0)).toEqual({ v: null, reason: 'no urine.color.avg rows in this void window' })
+    expect(s.voids[1]!.colorHex).toBe('#f2dc8a')
+  })
+
+  it('two voids at the same instant: the rows cannot be split, so both are null with a reason', () => {
+    const s = norm({
+      hasUrination: true,
+      metrics: [metric('urine.volume', '200', at(10)), metric('urine.volume', '150', at(10)), ...colourRows(2, '#f2dc8a', 20, 30)],
+    })
+    for (let k = 0; k < 2; k++) {
+      expect(s.voids[k]!.colorHex).toBeNull()
+      expect(bStar(s, k).reason).toMatch(/urine.color.avg rows cannot be split between voids/)
+    }
+  })
+
+  it('no colour rows: null with a reason, as before', () => {
+    const s = norm({ hasUrination: true, metrics: [metric('urine.volume', '250', T0)] })
+    expect(s.voids[0]!.colorHex).toBeNull()
+    expect(bStar(s)).toEqual({ v: null, reason: 'urine.color.avg not present' })
+  })
+
+  it('real-shape pee-only visits: the default and the densest series both give a measured colour', () => {
+    for (const raw of [realPeeOnly(), realPeeOnly({ colourRows: REAL_MAX_COLOUR_ROWS, durationS: 60 })]) {
+      const s = normaliseSession(raw, UTC_SETTINGS)!
+      const samples = raw.metrics!.filter((m) => m.series === 'urine.color.avg').map((m) => m.value)
+      expect(s.voids).toHaveLength(1)
+      expect(samples).toContain(s.voids[0]!.colorHex)
+      expect(s.voids[0]!.metrics[M.urineColorBStar]!.v).toBeCloseTo(labMedianB(samples), 12)
+      expect(s.voids[0]!.metrics[M.urineColorBStar]!.src).toBe(`urine.color.avg (CIELAB median of ${samples.length} samples)`)
+      expect(s.rawSeries['urine.color.avg']).toHaveLength(samples.length)
+    }
   })
 })

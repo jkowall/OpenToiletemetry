@@ -8,7 +8,6 @@ import {
 } from '../../contracts/models.ts'
 import { THRONE_SERIES as S } from '../../contracts/throne.ts'
 import type { MetricValue } from '../../contracts/derived.ts'
-import { hexToLab } from '../color.ts'
 import { fromNumberFact, none, num } from '../values.ts'
 import { BRAY_2016, CIE_LAB, ICS_TERMINOLOGY_2002, YANG_2014 } from './citations.ts'
 import { NEEDS_DATASET_REASON, defineMetric, type MetricEntry, type VoidInput } from './types.ts'
@@ -179,17 +178,17 @@ export const VOID_METRICS: readonly MetricEntry<VoidInput>[] = [
       valueType: 'number',
       trendable: true,
       description:
-        'CIELAB b* of the reported average urine colour: higher is more yellow. A descriptive colour coordinate only.',
-      formula: 'hex to sRGB to linear RGB to XYZ (D65) to CIELAB; take $b^*$',
+        'CIELAB b* of the void urine colour: higher is more yellow. urine.color.avg is a series of colour samples taken during the visit, assigned to the void by time window; b* is read from the per-channel CIELAB median of the valid samples, so it need not match any single sample. A descriptive colour coordinate only.',
+      formula:
+        'each valid `urine.color.avg` sample: hex to sRGB to linear RGB to XYZ (D65) to CIELAB; per-channel median of $L^*$, $a^*$, $b^*$ over the samples in the void window; take $b^*$ of the median',
       inputs: [S.urineColor],
-      guard: 'urine.color.avg present and a valid hex colour',
+      guard: 'at least one valid urine.color.avg sample in the void window',
       citation: CIE_LAB,
     },
     (i) => {
-      const hex = i.facts.colorHex
-      if (hex.value === null) return none(hex.reason ?? 'urine.color.avg not present')
-      const lab = hexToLab(hex.value)
-      return lab === null ? none('urine.color.avg is not a valid colour') : num(lab.b, 'b* not computable')
+      const lab = i.facts.colorLab
+      if (lab.value === null) return none(lab.reason ?? 'urine.color.avg not present')
+      return num(lab.value.b, 'b* not computable', lab.src === undefined ? {} : { src: lab.src })
     },
   ),
   defineMetric<VoidInput>(
