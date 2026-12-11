@@ -4,7 +4,7 @@ import { GRAVITY } from '../../src/sim/stool.ts'
 import { scriptFlushS } from '../../src/audio/index.ts'
 import { SIM_DT, tickForTime, urineRateAt } from '../../src/contracts/emission.ts'
 import type { CurvePoint, FlushScript, HudItem, ScriptEvent } from '../../src/contracts/script.ts'
-import { CAPTION_VOLUME_NOT_MEASURED } from '../../src/script/constants.ts'
+import { CAPTION_IDLE_TAIL, CAPTION_VOLUME_NOT_MEASURED } from '../../src/script/constants.ts'
 import { inputsAreMadeUp } from '../../src/skins/shared/scene-info.ts'
 import { REPLAY_INTERVAL_HUD_ID } from '../../src/export/sharecard.ts'
 import { realTimeAt, startOf } from '#source/ui-core/replay/describe.ts'
@@ -253,6 +253,9 @@ function storyEvents(script: FlushScript, forward: Clock) {
       if (e.text.startsWith('Wrap-up ')) {
         caption(e.t0, e.t1, 'Wrap-up', wrapRow, gap)
         hasWrap = true
+      } else if (e.text.startsWith(CAPTION_IDLE_TAIL + ' ')) {
+        // A visit with no stool: the tail before the flush is layout, not a wrap-up.
+        caption(e.t0, e.t1, CAPTION_IDLE_TAIL, undefined, gap)
       } else if (first && last && e.t0 >= first.t0 && e.t1 <= last.t1) {
         // The device reports the active phase as one duration, never as a
         // per-evacuation wait. One caption covers the whole phase below.

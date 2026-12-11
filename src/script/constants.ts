@@ -155,6 +155,13 @@ export const MAX_PAPER_EVENTS = 100
 export const MAX_VOIDS_DRAWN = 12
 
 export const CAPTION_VOLUME_NOT_MEASURED = 'Urination detected, volume not measured'
+
+/**
+ * Label of the compressed idle tail before the flush on a visit with no stool. It is a
+ * layout span, not a device quantity: "Wrap-up" is the stool's stool.wrap_up_time, so a
+ * pee-only or empty visit never gets that word.
+ */
+export const CAPTION_IDLE_TAIL = 'Interval before flush'
 export const CAPTION_TIMING_NOT_MEASURED = 'Urination timing not measured (modeled placement)'
 export const CAPTION_TIMING_AS_END = 'Urination timing modeled (timestamp read as the end of the void)'
 export const CAPTION_TIMING_FITTED = 'Urination timing modeled (placed to fit the session)'

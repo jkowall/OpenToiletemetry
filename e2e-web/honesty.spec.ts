@@ -273,16 +273,17 @@ test('a demo pee-only session shows no stool readout and no stool wrap-up', asyn
   expect(session.hasStool).toBe(false)
   // The API sends a zero active-time.poo row on this visit; it is no stool evidence (H1).
   const captions = demoCaptions(data, session.id)
-  // The only "Wrap-up" a pee-only replay may show is the honest layout remainder (F2),
-  // never the stool's measured or unmeasured wrap-up.
-  expect(captions.filter(t => t.startsWith('Wrap-up') && !t.startsWith('Wrap-up not measured; replay interval '))).toEqual([])
+  // Wrap-up is a stool quantity: a pee-only replay shows no "Wrap-up" caption at all. Its
+  // compressed tail before the flush is a neutral layout interval.
+  expect(captions.filter(t => t.startsWith('Wrap-up'))).toEqual([])
+  expect(captions.filter(t => t.startsWith('Interval before flush '))).toHaveLength(1)
   const replay = await openReplay(page, session.id)
   const hud = replay.locator('[aria-label="Replay HUD"]')
   await expect(hud.locator('.fact').first()).toBeAttached()
   await expect(hud.locator('[data-metric^="stool."]')).toHaveCount(0)
   const events = replay.getByRole('region', { name: 'What you are seeing' })
   await expect(events.locator('summary .name', { hasText: /^Stool\b/ })).toHaveCount(0)
-  await expect(events).not.toContainText(/Wrap-up \d[^;]*\((measured|duration not measured)/)
+  await expect(events).not.toContainText('Wrap-up')
   const detail = page.locator('details.record-detail')
   await detail.locator('summary').click()
   await expect(detail.getByText(NO_STOOL_OBSERVATION, { exact: true })).toBeVisible()

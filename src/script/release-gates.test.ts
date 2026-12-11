@@ -114,9 +114,10 @@ describe('honesty-F3: the wrap-up caption is the measured wrap-up', () => {
     expect(captions(s).filter((t) => t.startsWith('Wrap-up'))).toEqual(['Wrap-up (duration not measured; time compressed)'])
   })
 
-  it('a session without stool keeps the remainder caption', () => {
+  it('a session without stool captions the remainder as an interval, never as a wrap-up', () => {
     const s = compile(makeSession({ durationS: 300, voids: [makeVoid()] }), ctx)
-    expect(captions(s).filter((t) => t.startsWith('Wrap-up'))).toEqual([expect.stringMatching(/^Wrap-up \d+ min( \d+ s)? \(time compressed\)$/)])
+    expect(captions(s).filter((t) => t.startsWith('Wrap-up'))).toEqual([])
+    expect(captions(s).filter((t) => t.startsWith('Interval before flush'))).toEqual([expect.stringMatching(/^Interval before flush \d+ min( \d+ s)? \(time compressed\)$/)])
   })
 })
 

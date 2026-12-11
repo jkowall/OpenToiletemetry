@@ -76,6 +76,20 @@ it('prints the modeled provenance in a frame and its DOM caption when timing is 
     .toBe(true)
 })
 
+it('captions the idle tail of a visit with no stool as an interval, never as a wrap-up', () => {
+  // Wrap-up is a stool quantity (stool.wrap_up_time). A pee-only visit has none, so its
+  // compressed tail before the flush is a layout span with a neutral label.
+  const s = makeSession({ durationS: 300, voids: [makeVoid({ volumeMl: 300, qAvgMlS: 12, activeS: 30 })] })
+  const script = narrativeScript(compile(s, context), s)
+  const captions = script.events.flatMap(e => e.kind === 'caption' ? [e.text] : [])
+  expect(captions.filter(t => t.startsWith('Wrap-up'))).toEqual([])
+  const tail = captions.filter(t => t.startsWith('Interval before flush '))
+  expect(tail).toEqual([expect.stringMatching(/^Interval before flush \d.* \(time compressed\) \(modeled\)$/)])
+  const rows = replayHud(script).filter(h => h.id === 'hud.replay.interval')
+  expect(rows.map(h => h.label)).toContain('Interval before flush')
+  expect(replayHud(script).some(h => h.label.startsWith('Wrap-up'))).toBe(false)
+})
+
 it('describes modeled gaps as timeline placement in both HUD surfaces', () => {
   const script = narrativeScript(compile(pellets, context))
   const row = { id: 'hud.replay.interval', kind: 'modeled' as const, label: 'Interval before next event', value: '8', unit: 's' }

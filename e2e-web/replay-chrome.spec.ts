@@ -105,7 +105,7 @@ test('one disclosure per event seeks, describes the canvas, and marks the curren
     if (!compiled.ok) return false
     const captions = narrativeScript(compiled.script, s).events.flatMap(e => e.kind === 'caption' ? [e.text] : [])
     const urination = captions.filter(t => /^Urination \d/.test(t))
-    if (urination.length !== 1 || captions.filter(t => t.startsWith('Wrap-up not measured; replay interval ')).length !== 1) return false
+    if (urination.length !== 1 || captions.filter(t => t.startsWith('Interval before flush ')).length !== 1) return false
     duration = urination[0]!.match(/^Urination (.+?) \(/)![1]!
     return true
   })!
@@ -115,7 +115,8 @@ test('one disclosure per event seeks, describes the canvas, and marks the curren
   const row = events.locator('li').filter({ has: page.locator('summary', { hasText: /Urination\b/ }) })
   await expect(row).toHaveCount(1)
   await expect(row).toContainText(duration)
-  await expect(events.locator('li').filter({ has: page.locator('summary', { hasText: 'Wrap-up not measured' }) })).toHaveCount(1)
+  await expect(events.locator('li').filter({ has: page.locator('summary', { hasText: 'Interval before flush' }) })).toHaveCount(1)
+  await expect(events.locator('summary', { hasText: 'Wrap-up' })).toHaveCount(0)
   const jump = row.getByRole('button')
   await expect(jump).toHaveCount(1)
   await expect(jump).toHaveAttribute('aria-expanded','false')

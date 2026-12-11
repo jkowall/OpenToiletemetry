@@ -246,6 +246,20 @@ function stoolLength(stool: StoolRecord): MetricValue {
   return { v: mass.mid * perGram, lo: mass.lo * perGram, hi: mass.hi * perGram }
 }
 
+/**
+ * The input derive would name for the chosen Bristol type (normalise.ts bristolFact:
+ * scores.bristolStoolScale, then user-input.bss, then bss). A fixture's bristolSource must
+ * match the rows it carries, so its provenance is one derive could produce.
+ */
+function bristolSrc(stool: StoolRecord | null): Partial<MetricValue> {
+  switch (stool?.bristolSource) {
+    case 'score': return { src: 'scores.bristolStoolScale' }
+    case 'user': return { src: 'user-input.bss' }
+    case 'device': return { src: 'bss' }
+    default: return {}
+  }
+}
+
 function sessionMetrics(s: SessionFacts): Record<string, MetricValue> {
   const stool = s.stool
   const noStool = 'no stool in this session'
@@ -260,7 +274,7 @@ function sessionMetrics(s: SessionFacts): Record<string, MetricValue> {
     [M.throneGutHealth]: value(s.scores.gutHealthScore ?? null, 'score not present'),
     [M.throneHydration]: value(s.scores.hydrationScore ?? null, 'score not present'),
     [M.throneBathroomHabits]: value(s.scores.bathroomHabitsScore ?? null, 'score not present'),
-    [M.stoolBristol]: value(stool?.bristol ?? null, noStool),
+    [M.stoolBristol]: value(stool?.bristol ?? null, noStool, bristolSrc(stool)),
     [M.stoolBuoyancy]: value(stool?.buoyancy ?? null, noStool, { src: 'poo.buoyancy' }),
     [M.stoolDiameterClass]: value(stool?.diameter ?? null, noStool, { src: 'poo.diameter' }),
     [M.stoolVolumeClass]: value(stool?.volume ?? null, noStool, { src: 'poo.volume' }),
@@ -386,7 +400,7 @@ function seatedCombined(): DerivedSession {
   const start = '2026-03-03T06:48:20Z'
   const stool: StoolRecord = {
     bristol: 4,
-    bristolSource: 'device',
+    bristolSource: 'score',
     buoyancy: 'sinking',
     diameter: 'medium',
     volume: 'medium',
@@ -461,14 +475,16 @@ function seatedCombined(): DerivedSession {
 /**
  * 3. Bristol 1 pellets, small, floating, after a wait of more than five minutes. The
  * modeled column would take about 100 s at the central speed, so the 20 s cap applies. The
- * Bristol type is the device's bss row (the real account sends no user-input.bss, F10).
+ * Bristol type comes from the vendor score, which derive prefers over the device's bss row
+ * (normalise.ts bristolFact); the two agree, as on the real account, which sends no
+ * user-input.bss (F10).
  */
 function pelletsFloating(): DerivedSession {
   const id = 'fixture-pellets-floating'
   const start = '2026-03-04T19:02:10Z'
   const stool: StoolRecord = {
     bristol: 1,
-    bristolSource: 'device',
+    bristolSource: 'score',
     buoyancy: 'floating',
     diameter: 'small',
     volume: 'small',

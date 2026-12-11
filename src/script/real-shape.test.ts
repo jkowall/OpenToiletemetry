@@ -35,10 +35,12 @@ import {
   realStoolOnly,
   realUnknownType,
 } from '../derive/real-shape.ts'
+import { normaliseSession } from '../derive/normalise.ts'
 import { UTC_SETTINGS } from '../derive/testing.ts'
+import type { ThroneSession } from '../contracts/throne.ts'
 import { compile, resolvePosture } from './compile.ts'
 import { CAPTION_VOLUME_NOT_MEASURED, MAX_PAPER_EVENTS, SOURCE_CAPTION } from './constants.ts'
-import { FIXTURE_SCRIPTS } from './fixtures.ts'
+import { FIXTURE_SCRIPTS, FIXTURE_SESSIONS } from './fixtures.ts'
 import { HUD_LOCAL, SESSION_SOURCE_TEXT, STOOL_LENGTH_ALL_EVACUATIONS_LABEL, sessionSource } from './hud.ts'
 import { TEST_START, makeContext, makeSession, makeStool, makeVoid } from './testing.ts'
 import { planVoid } from './urine.ts'
@@ -78,9 +80,10 @@ describe('H1: zero activity rows draw no phantom stool and no phantom void', () 
     const script = scriptOf('pee')
     expect(kinds(script)).not.toContain('stool')
     expect(kinds(script)).toContain('urine')
-    // no stool wrap-up caption (stoolWrapUpCaption); the generic idle-tail compression
-    // caption "Wrap-up N s (time compressed)" is about the clock, not a stool
-    expect(captions(script).map((c) => c.text).join(' ')).not.toMatch(/Wrap-up[^)]*\((measured|duration not measured)/)
+    // wrap-up is a stool quantity: the idle tail before the flush is captioned as an
+    // interval, never as a wrap-up (measured, unmeasured or remainder)
+    expect(captions(script).filter((c) => c.text.startsWith('Wrap-up'))).toEqual([])
+    expect(captions(script).some((c) => c.text.startsWith('Interval before flush '))).toBe(true)
     expect(script.hud.filter((h) => h.id.startsWith('stool.') || h.id.startsWith('hud.stool.'))).toEqual([])
     expect(script.posture).toBe('standing')
     expect(validateScript(script)).toEqual([])
@@ -468,4 +471,32 @@ describe('O5: the urine event carries the measured colour samples', () => {
     expect(bad([], { peakFlowSource: 'modeled', flowMeasured: true }).join(' ')).toMatch(/peak flow is modeled/)
     expect(bad([], { capped: true, flowMeasured: true }).join(' ')).toMatch(/capped/)
   })
+})
+
+describe('hand fixtures carry a Bristol provenance derive could produce', () => {
+  // Re-derive each fixture's Bristol type from the raw shape it carries (scores and rows),
+  // so a fixture can never show a source that normalise.ts bristolFact would not choose.
+  for (const fixture of FIXTURE_SESSIONS) {
+    if (fixture.stool?.bristol == null) continue
+    it(fixture.id, () => {
+      const raw: ThroneSession = {
+        id: fixture.id,
+        userId: 'demo-user',
+        startTime: fixture.start,
+        endTime: fixture.end!,
+        created: fixture.start,
+        updated: fixture.updated ?? fixture.start,
+        status: 'COMPLETED',
+        type: fixture.type,
+        hasStool: fixture.hasStool,
+        hasUrination: fixture.hasUrination,
+        scores: fixture.scores as ThroneSession['scores'],
+        metrics: Object.values(fixture.rawSeries ?? {}).flat(),
+      }
+      const derived = normaliseSession(raw, UTC_SETTINGS)!
+      expect(derived.stool?.bristol).toBe(fixture.stool!.bristol)
+      expect(fixture.stool!.bristolSource).toBe(derived.stool?.bristolSource)
+      expect(fixture.metrics[M.stoolBristol]?.src).toBe(derived.metrics[M.stoolBristol]?.src)
+    })
+  }
 })
