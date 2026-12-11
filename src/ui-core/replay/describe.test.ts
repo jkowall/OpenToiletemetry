@@ -751,6 +751,19 @@ describe('consecutive voids whose windows touch (review of PR #2)', () => {
     expect(first.facts.filter((f) => f.id === M.urineFlowAvg && f.kind === 'measured')).toEqual([])
   })
 
+  it('a readout with one bound only is matched by that bound (review of PR #2)', () => {
+    const only = (w: { t0?: number; t1?: number }) => [{ id: M.urineFlowAvg, label: 'Average flow', value: '14', unit: 'mL/s', kind: 'measured' as const, ...w }]
+    const first = (h: ReturnType<typeof only>) => describeEvents(script({ events: [modeled, measured, { kind: 'flush', t: 15 }], hud: h })).find((i) => i.kind === 'urine')!
+    // starts where the modeled void ends, or ends where it starts: not this void's flow
+    for (const w of [{ t0: 8 }, { t1: 4 }]) {
+      const item = first(only(w))
+      expect(item.note).toBe(MODELED_STREAM_NOTE)
+      expect(item.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
+    }
+    // a one-sided window that does reach into the void still counts
+    expect(first(only({ t0: 5 })).note).toBe(MODELED_STREAM_FLOW_MEASURED_NOTE)
+  })
+
   it('windowsOverlap: touching windows do not overlap; shared time and contained instants do', () => {
     expect(windowsOverlap(8, 14, 4, 8)).toBe(false)
     expect(windowsOverlap(0, 4, 4, 8)).toBe(false)

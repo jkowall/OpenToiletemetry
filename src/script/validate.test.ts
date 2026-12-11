@@ -222,6 +222,20 @@ describe('validateScript', () => {
         },
         /urine\.volume\): shown as measured over event \d+, whose volume is modeled/,
       )
+      // a point window at the stream's start belongs to the stream (review of PR #2)
+      expectViolation(
+        1,
+        (s) => {
+          const ev = urine(s)
+          s.hud.push({ id: 'urine.volume', label: 'Void volume', value: '205', unit: 'mL', kind: 'measured', t0: ev.t0, t1: ev.t0 })
+        },
+        /urine\.volume\): shown as measured over event \d+, whose volume is modeled/,
+      )
+      // a point window at the stream's end does not (the next void may start there)
+      const atEnd = copy(1)
+      const ev = urine(atEnd)
+      atEnd.hud.push({ id: 'urine.volume', label: 'Void volume', value: '205', unit: 'mL', kind: 'measured', t0: ev.t1, t1: ev.t1 })
+      expect(validateScript(atEnd).filter((m) => /whose volume is modeled/.test(m))).toEqual([])
       // the compiled readout is text only, with no measured badge
       expect(copy(1).hud.find((h) => h.id === 'urine.volume')).toMatchObject({ value: 'not measured (stream modeled)', kind: 'derived' })
     })

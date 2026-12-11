@@ -430,8 +430,14 @@ function checkModeledVolumes(script: FlushScript, out: string[]): void {
     if (ev?.kind !== 'urine' || ev.volumeMeasured !== false) return
     script.hud.forEach((item, j) => {
       if (item?.id !== 'urine.volume' || item.kind !== 'measured') return
-      // strict overlap: consecutive voids may touch at an end point
-      const overlaps = (item.t0 ?? -Infinity) < ev.t1 - TIME_EPS && (item.t1 ?? Infinity) > ev.t0 + TIME_EPS
+      // strict overlap: consecutive voids may touch at an end point. A point window
+      // (t0 equal to t1) belongs to the stream from its start up to, not including, its end.
+      const a = item.t0 ?? -Infinity
+      const b = item.t1 ?? Infinity
+      const point = Math.abs(b - a) <= TIME_EPS
+      const overlaps = point
+        ? a >= ev.t0 - TIME_EPS && a < ev.t1 - TIME_EPS
+        : a < ev.t1 - TIME_EPS && b > ev.t0 + TIME_EPS
       if (overlaps) out.push(`hud item ${j} (urine.volume): shown as measured over event ${i}, whose volume is modeled`)
     })
   })

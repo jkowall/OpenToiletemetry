@@ -201,7 +201,10 @@ export function windowsOverlap(a: number, b: number, s: number, e: number): bool
 function hudNumber(hud: readonly HudItem[] | undefined, id: string, t0: number, t1: number): number | null {
   for (const h of hud ?? []) {
     if (!h || h.id !== id || h.kind !== 'measured') continue
-    if (finite(h.t0) && finite(h.t1) && !windowsOverlap(h.t0, h.t1, t0, t1)) continue
+    // each supplied bound counts on its own; an omitted bound is open on that side
+    const a = finite(h.t0) ? h.t0 : -Infinity
+    const b = finite(h.t1) ? h.t1 : Infinity
+    if (!windowsOverlap(a, b, t0, t1)) continue
     const x = typeof h.value === 'number' ? h.value : Number(String(h.value).replace(/,/g, ''))
     if (finite(x)) return x
   }
