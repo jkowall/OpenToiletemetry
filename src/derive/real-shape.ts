@@ -138,7 +138,9 @@ function frame(o: RealShapeBase, defaultId: string, defaultDurationS: number) {
     endMs,
     durationS,
     startTime: wireTime(startMs, digits, 250),
-    endTime: wireTime(endMs, digits, 750),
+    // the end keeps the start's sub-millisecond digits, so a 6-digit pair differs by exactly
+    // durationS (0 for a photo or manual record, which has no device timing)
+    endTime: wireTime(endMs, digits, 250),
     created,
     updated: wireTime(endMs + 95_000, 6, 82),
   }

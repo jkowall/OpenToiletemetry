@@ -183,6 +183,14 @@ describe('session shapes', () => {
     const s = realAppImage()
     expect(s.type).toBe('APP_IMAGE')
     expect(s.endTime).toBe(s.startTime)
+    // at every precision, 6 digits included: no sub-millisecond duration sneaks in
+    for (const digits of [0, 3, 6] as const) {
+      const p = realAppImage({ digits })
+      expect(p.endTime, `digits ${digits}`).toBe(p.startTime)
+    }
+    // a timed builder at 6 digits differs by exactly its duration
+    const pee = realPeeOnly({ digits: 6, durationS: 25 })
+    expect(pee.endTime.slice(-8)).toBe(pee.startTime.slice(-8))
     expect((s.metrics ?? []).map((m) => m.series).sort()).toEqual(['bss', 'gut-health.score'])
     expect(s.scores?.gutHealthScore).not.toBeUndefined()
   })
