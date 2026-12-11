@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { M } from '../contracts/metric-ids.ts'
 import type { ThroneSession } from '../contracts/throne.ts'
-import { isStoolSession } from '../contracts/derived.ts'
+import { NOT_TIMED_BY_DEVICE_REASON as NOT_TIMED, isStoolSession } from '../contracts/derived.ts'
 import { hexToLab, normaliseSession } from './index.ts'
 import {
   REAL_MAX_COLOUR_ROWS,
@@ -209,6 +209,45 @@ describe('timing sources and session duration', () => {
     expect(s.durationS).toBeNull()
     expect(s.end).toBe(s.start)
     expect(s.metrics[M.sessionDuration]).toEqual({ v: null, reason: 'endTime missing or unparseable' })
+  })
+
+  it('a photo or manual entry is not timed by the device: null with the reason, never 0 s', () => {
+    // endTime equals startTime, as on the real account (F9); end minus start would be 0 s
+    for (const type of ['APP_IMAGE', 'MANUAL', 'app_image', ' Manual ']) {
+      const s = norm({ type, endTime: T0 })
+      expect(s.durationS, type).toBeNull()
+      expect(s.metrics[M.sessionDuration], type).toEqual({ v: null, reason: NOT_TIMED })
+      // the dwell ratio says the same, rather than "not greater than 0"
+      expect(s.metrics[M.dwellRatio], type).toEqual({ v: null, reason: NOT_TIMED })
+    }
+    // the rule depends on the type alone: an end 120 s after the start is still not a timing
+    const late = norm({ type: 'MANUAL' })
+    expect(late.durationS).toBeNull()
+    expect(late.metrics[M.sessionDuration]).toEqual({ v: null, reason: NOT_TIMED })
+    // and so does an unusable end time: the reason stays the same
+    expect(norm({ type: 'APP_IMAGE', endTime: 'garbage' }).metrics[M.sessionDuration]).toEqual({ v: null, reason: NOT_TIMED })
+  })
+
+  it('a vendor total on a photo or manual entry still wins (measured)', () => {
+    const field = norm({ type: 'APP_IMAGE', endTime: T0, bathroomHabits: { totalSessionTimeS: 95 } })
+    expect(field.metrics[M.sessionDuration]).toEqual({ v: 95, src: 'bathroomHabits.totalSessionTimeS' })
+    expect(field.totalSessionS).toBe(95)
+    // durationS is end minus start, which a photo or manual entry never has
+    expect(field.durationS).toBeNull()
+    const series = norm({ type: 'MANUAL', endTime: T0, metrics: [metric('bathroom-habits.total-session-time-s', '80')] })
+    expect(series.metrics[M.sessionDuration]).toEqual({ v: 80, src: 'bathroom-habits.total-session-time-s' })
+  })
+
+  it('an unrecognised type keeps end minus start; so does a missing type', () => {
+    // 10:00:00 to 10:02:00 is 120 s
+    for (const type of ['SOMETHING_NEW', 'photo', '']) {
+      const s = norm({ type })
+      expect(s.durationS, type).toBe(120)
+      expect(s.metrics[M.sessionDuration], type).toEqual({ v: 120, kind: 'derived', src: 'endTime-startTime' })
+    }
+    const { type: _t, ...noType } = rawSession()
+    const s = normaliseSession(noType as ThroneSession, UTC_SETTINGS)!
+    expect(s.metrics[M.sessionDuration]).toEqual({ v: 120, kind: 'derived', src: 'endTime-startTime' })
   })
 
   it('precedence: bathroomHabits object, then series; poo.time-to-first-evacuation is never a fallback', () => {
@@ -478,7 +517,11 @@ describe('presence evidence on real-shaped sessions (F5, F11, F12)', () => {
     const photo = real(realAppImage())
     expect(photo.voids).toEqual([])
     expect(photo.stool!.bristol).toBe(5)
-    expect(photo.durationS).toBe(0)
+    // endTime equals startTime (F9): not timed by the device, so no duration, never 0 s
+    expect(photo.durationS).toBeNull()
+    expect(photo.metrics[M.sessionDuration]).toEqual({ v: null, reason: NOT_TIMED })
+    // an unrecognised type keeps end minus start: realUnknownType is timed like a device visit
+    expect(real(realUnknownType()).durationS).not.toBeNull()
     const unknown = real(realUnknownType())
     expect(unknown.voids).toEqual([])
     expect(unknown.stool).toBeNull()

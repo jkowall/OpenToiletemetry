@@ -463,6 +463,22 @@ describe('round 2: aggregates, ordinal metrics, null durations and scores', () =
     expect(summary.timings.durationS).toMatchObject({ v: null, reason: expect.stringMatching(/unknown/) })
   })
 
+  it('a photo or manual entry has no duration because the device did not time it, never 0', () => {
+    for (const type of ['APP_IMAGE', 'manual']) {
+      const s = makeDataset()
+      s.sessions[0]!.type = type
+      s.sessions[0]!.durationS = null
+      const r = (getSession(s, { id: s.sessions[0]!.id }) as Obj).session
+      expect(r.durationS, type).toEqual({
+        v: null,
+        kind: 'derived',
+        unit: 's',
+        src: 'endTime - startTime',
+        reason: 'not timed by the device (photo or manual entry)',
+      })
+    }
+  })
+
   it('returns a partial day total as null with its reason', () => {
     const s = makeDataset()
     s.days[4]!.metrics['urine.day.volume'] = { v: null, reason: 'incomplete: 1 of 3 voids has no volume' }

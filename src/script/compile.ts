@@ -99,7 +99,9 @@ export function resolvePosture(
  * Real session length when the data gives one: session.totalSessionS when the vendor
  * produced it, else end minus start (DerivedSession.durationS). null when neither is a
  * usable non-negative number: the length is then UNKNOWN, which is not the same as 0
- * (a recorded length of 0, e.g. a manual entry, is a known length).
+ * (a recorded length of 0 is a known length). A photo or manual entry has a null durationS
+ * (contract change 2026-12-11: the device did not time it), so its length is unknown
+ * unless the vendor total exists.
  */
 export function knownRealDurationOf(
   session: Pick<DerivedSession, 'totalSessionS' | 'durationS'>,

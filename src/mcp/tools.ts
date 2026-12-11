@@ -21,6 +21,8 @@
  * and every string and the whole block length-capped. Every tool's output is bounded.
  */
 import {
+  NOT_TIMED_BY_DEVICE_REASON,
+  isPhotoOrManualEntry,
   isStoolSession,
   type DerivedDataset,
   type DerivedSession,
@@ -732,13 +734,18 @@ function recordValue(
 /** Why a session has no duration: DerivedSession.durationS is null, never 0, when unknown. */
 export const DURATION_UNKNOWN_REASON = 'the end time is missing or unusable, so the duration is unknown (never reported as 0)'
 
-/** DerivedSession.durationS (end minus start) with its provenance, or null with a reason. */
+/**
+ * DerivedSession.durationS (end minus start) with its provenance, or null with a reason. A
+ * photo or manual entry has no durationS because the device did not time it (contract
+ * change 2026-12-11), which is a different reason from an unusable end time.
+ */
 function durationValue(s: DerivedSession): Record<string, unknown> {
   const d = s.durationS
   if (typeof d === 'number' && Number.isFinite(d)) {
     return { v: round(d, 1), kind: 'derived', unit: 's', src: 'endTime - startTime' }
   }
-  return { v: null, kind: 'derived', unit: 's', src: 'endTime - startTime', reason: DURATION_UNKNOWN_REASON }
+  const reason = isPhotoOrManualEntry(s.type) ? NOT_TIMED_BY_DEVICE_REASON : DURATION_UNKNOWN_REASON
+  return { v: null, kind: 'derived', unit: 's', src: 'endTime - startTime', reason }
 }
 
 /**

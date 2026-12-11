@@ -3,6 +3,7 @@ import { M } from '../../contracts/metric-ids.ts'
 import { ExactSum, TOTAL_UNDERFLOW_REASON } from '../exact.ts'
 import { none, num, numberOf } from '../values.ts'
 import { ROSE_2015 } from './citations.ts'
+import { UNTIMED_LEFT_OUT_TEXT, timedTotal, untimedNote, untimedSrc } from './day.ts'
 import {
   STOOL_PRESENCE_INPUTS,
   STOOL_PRESENCE_TEXT,
@@ -151,23 +152,23 @@ export const LIFETIME_METRICS: readonly MetricEntry<LifetimeInput>[] = [
       id: M.lifetimeSeatedTime,
       label: 'Total time on the toilet',
       unit: 'h',
-      description:
-        'Sum of session durations, in hours. Unavailable when any visit has an unknown duration: a partial sum is never shown as the total.',
-      formula: '(sum of `session.duration`) / 3600',
-      inputs: [M.sessionDuration],
-      guard: 'every session has a known duration (0 when there are no sessions)',
+      description: `Sum of session durations, in hours. ${UNTIMED_LEFT_OUT_TEXT} When there are any, the value says how many records it left out. Unavailable when any other visit has an unknown duration: a partial sum is never shown as the total.`,
+      formula: '(sum of `session.duration`) / 3600, leaving out photo and manual entries that have no duration',
+      inputs: [M.sessionDuration, 'type'],
+      guard:
+        'every session that is not an untimed photo or manual entry has a known duration, and at least one does when there are records (0 when there are no sessions)',
     },
     (i) => {
-      const seconds = new ExactSum()
-      let unknown = 0
-      for (const s of i.sessions) {
-        const d = numberOf(s.metrics[M.sessionDuration])
-        if (d === null) unknown++
-        else seconds.add(d)
+      const t = timedTotal(i.sessions)
+      if (t.unknown > 0) {
+        return none(`${t.unknown} of ${t.visits} sessions have no known duration${untimedNote(t.untimed)}`)
       }
-      if (unknown > 0) return none(`${unknown} of ${i.sessions.length} sessions have no known duration`)
+      if (t.visits === 0 && t.untimed > 0) return none(`no visits timed by the device${untimedNote(t.untimed)}`)
+      const seconds = new ExactSum()
+      for (const d of t.known) seconds.add(d)
       const hours = converted(seconds, S_PER_H)
-      return 'reason' in hours ? none(hours.reason) : num(hours.value, 'not computable')
+      if ('reason' in hours) return none(hours.reason)
+      return num(hours.value, 'not computable', t.untimed > 0 ? { src: untimedSrc(t.visits, t.untimed) } : {})
     },
   ),
   defineMetric<LifetimeInput>(
