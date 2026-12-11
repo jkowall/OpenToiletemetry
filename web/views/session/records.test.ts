@@ -161,6 +161,9 @@ describe('real-shape sessions in the session views (H1, H3, H6, H8)', () => {
     expect(readouts.map(r => r.id)).toEqual([M.urineVolume, M.urineFlowAvg, M.urineExitVelocityMean])
     expect(readouts[1]).toMatchObject({ label: 'Average flow', kind: 'measured', value: { v: 14 } })
     expect(voidFlowNote(s, v)).toBe('Peak flow was not reported; average flow is usable.')
+    // a peak the device sent but derive rejected is unusable, not unreported
+    const rejected = { ...v, metrics: { ...v.metrics, [M.urineFlowMax]: { v: null, reason: 'urine.flow.max value is negative' } } }
+    expect(voidFlowNote(s, rejected)).toBe('Peak flow is not usable; average flow is usable.')
   })
 
   it('H6: photo and unrecognised records name their source without echoing the raw type', () => {

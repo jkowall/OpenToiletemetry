@@ -149,7 +149,13 @@ function rowAbsent(mv: MetricValue | undefined): boolean {
  */
 export function voidFlowNote(s: Pick<DerivedSession, 'hasStool' | 'stool'>, v: VoidRecord): string {
   if (v.flowAvailable) return 'Flow measurements are usable for this void.'
-  if (v.avgFlowAvailable) return 'Peak flow was not reported; average flow is usable.'
+  if (v.avgFlowAvailable) {
+    // "not reported" only for an absent peak row; a peak the device sent and derive
+    // rejected is unusable, not unreported
+    return rowAbsent(v.metrics?.[M.urineFlowMax])
+      ? 'Peak flow was not reported; average flow is usable.'
+      : 'Peak flow is not usable; average flow is usable.'
+  }
   if (
     isStoolSession(s) &&
     v.volumeMl === null &&

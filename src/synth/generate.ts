@@ -350,14 +350,16 @@ function genDay(r: Rng, plan: DayPlan, shape: Shape): Visit[] {
   for (const extra of plan.extras) {
     const sod = Math.round(uniform(r, wake + 2 * H, bed - H))
     if (extra === 'manual_void') {
-      visits.push({ kind: 'manual_void', sod, durationS: 30, hydration: plan.hydration })
+      // F9: a record the device did not produce has no device timing: endTime equals
+      // startTime, so it adds nothing to the day's time on the toilet
+      visits.push({ kind: 'manual_void', sod, durationS: 0, hydration: plan.hydration })
     } else {
       const stool = drawStool(r, drawBristol(r, false), plan.weekend)
       visits.push({
         kind: extra,
         sod,
         stool,
-        durationS: extra === 'app_image' ? 20 : 30,
+        durationS: 0,
         hydration: plan.hydration,
       })
     }

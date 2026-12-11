@@ -103,7 +103,10 @@ describe('wire format', () => {
       expect(s.deletedAt).toBeNull()
       expect(s.userId).toBe('demo-user')
       expect(s.id).toMatch(/^SE-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-      expect(ms(s.endTime)).toBeGreaterThan(ms(s.startTime))
+      // a device visit has a positive duration; a photo or manual record has no device
+      // timing, so its endTime equals its startTime (F9)
+      if (s.type === 'THRONE_DEVICE') expect(ms(s.endTime)).toBeGreaterThan(ms(s.startTime))
+      else expect(ms(s.endTime)).toBe(ms(s.startTime))
       for (const m of s.metrics ?? []) {
         expect(typeof m.value).toBe('string')
         expect(m.timestamp).toMatch(RFC3339_Z)
@@ -607,6 +610,8 @@ describe('scores, insights and session kinds', () => {
       for (const s of list) {
         expect((s.metrics ?? []).some((m) => m.series.startsWith('active-time.') || m.series.startsWith('urine.') || m.series === 'hydration')).toBe(false)
         expect(s.bathroomHabits).toBeUndefined()
+        // F9: no device timing, so the record adds no time on the toilet
+        expect(s.endTime).toBe(s.startTime)
       }
     }
   })

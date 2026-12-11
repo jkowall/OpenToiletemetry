@@ -785,7 +785,7 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
     expect(fit.qmaxAt300.hi!).toBeCloseTo((yHat + half) ** 2, 7)
   })
 
-  it('lifetime: 289.9179 L, 1218 voids, 183 stool sessions, 443 wads, 151337 s, 43.34667760 m [28.72498938, 67.09808742]', () => {
+  it('lifetime: 289.9179 L, 1218 voids, 183 stool sessions, 443 wads, 151047 s, 43.34667760 m [28.72498938, 67.09808742]', () => {
     const voids = raw.flatMap(handVoids)
     expect(voids).toHaveLength(1218)
     const known = voids.map((v) => v.volume).filter((x): x is number => x !== null)
@@ -832,12 +832,13 @@ describe('golden numbers, recomputed by hand from fixtures/demo/sessions.json', 
       return row === undefined ? (Date.parse(r.endTime) - Date.parse(r.startTime)) / 1000 : Number(row.v)
     }
     const seconds = raw.reduce((a, r) => a + secondsOf(r), 0)
-    expect(seconds / 3600).toBeCloseTo(42.0380555556, 9)
+    expect(seconds / 3600).toBeCloseTo(41.9575, 9)
     expect(ds.lifetime[M.lifetimeSeatedTime]!.v as number).toBeCloseTo(seconds / 3600, 9)
-    // the demo durations are whole seconds (endTime keeps the start's fraction): 151337 s
-    // exactly, and the lifetime hours are that integer divided by 3600 once
-    expect(seconds).toBe(151337)
-    expect(ds.lifetime[M.lifetimeSeatedTime]!.v).toBe(151337 / 3600)
+    // the demo durations are whole seconds (endTime keeps the start's fraction): 151047 s
+    // exactly, and the lifetime hours are that integer divided by 3600 once. Photo and
+    // manual records have no device timing (endTime equals startTime, F9), so they add 0 s
+    expect(seconds).toBe(151047)
+    expect(ds.lifetime[M.lifetimeSeatedTime]!.v).toBe(151047 / 3600)
 
     // stool length: mass (lo, mid, hi) by volume class, diameter by class, density by buoyancy
     const mass: Record<string, [number, number, number]> = { small: [20, 50, 80], medium: [80, 120, 180], large: [180, 250, 400] }
