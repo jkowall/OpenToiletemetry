@@ -67,18 +67,36 @@ describe('HUD placeholders never carry a measured badge', () => {
       makeSession({ voids: [makeVoid({ flowAvailable: false, qAvgMlS: null, qMaxMlS: null })] }),
       ctx,
     )
-    const noVolume = compile(makeSession({ voids: [makeVoid({ volumeMl: null })] }), ctx)
+    // a combined visit: no volume and no flow from the device
+    const noVolume = compile(
+      makeSession({ voids: [makeVoid({ volumeMl: null, flowAvailable: false, qAvgMlS: null, qMaxMlS: null })] }),
+      ctx,
+    )
     const byLabel = (s: FlushScript, label: string): HudItem | undefined => s.hud.find((h) => h.label === label)
-    for (const [script, label] of [
-      [noFlow, 'Average flow'],
-      [noFlow, 'Peak flow'],
-      [noVolume, 'Void volume'],
+    // a void without a volume is drawn as a modeled stream: its volume and flow are still
+    // not measured, and the volume readout says the stream is modeled (never its number)
+    for (const [script, label, value] of [
+      [noFlow, 'Average flow', NOT_MEASURED],
+      [noFlow, 'Peak flow', NOT_MEASURED],
+      [noVolume, 'Void volume', 'not measured (stream modeled)'],
+      [noVolume, 'Average flow', NOT_MEASURED],
+      [noVolume, 'Peak flow', NOT_MEASURED],
     ] as const) {
       const item = byLabel(script, label)
       expect(item, label).toBeDefined()
-      expect(item!.value).toBe(NOT_MEASURED)
+      expect(item!.value).toBe(value)
       expect(item!.kind).toBe('derived')
       expect(item!.unit).toBe('')
+    }
+    // a rejected volume beside a measured flow: the stream is modeled, but the measured
+    // flow is never called not measured
+    const rejected = compile(makeSession({ voids: [makeVoid({ volumeMl: null })] }), ctx)
+    expect(byLabel(rejected, 'Void volume')).toMatchObject({ value: 'not measured (stream modeled)', kind: 'derived' })
+    for (const label of ['Average flow', 'Peak flow']) {
+      const item = byLabel(rejected, label)
+      expect(item, label).toBeDefined()
+      expect(item!.value, label).toMatch(/^\d/)
+      expect(item!.kind, label).toBe('measured')
     }
   })
 })

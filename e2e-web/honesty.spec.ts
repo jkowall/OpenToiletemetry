@@ -9,6 +9,7 @@ import { fmtNumber, formatMetricValue } from '#source/ui-core/lib/format.ts'
 import { compileForDataset } from '#source/ui-core/replay/compile.ts'
 import { activeCaptions, GAP_CAPTION_TEXT, narrativeScript } from '../web/lib/narrative.ts'
 import { NO_FLOW_WITH_STOOL } from '../web/lib/coverage.ts'
+import { CAPTION_STREAM_MODELED } from '../src/script/constants.ts'
 import { NO_STOOL_OBSERVATION } from '../web/views/session/records.ts'
 
 const sessions = pickSessions()
@@ -351,15 +352,29 @@ test('the typical demo void is drawn without a gap caption', async ({ page }) =>
   await expect(replay.locator('.captions')).not.toContainText(GAP_CAPTION_TEXT)
 })
 
-test('a demo combined visit explains the missing volume and labels its colour measured', async ({ page }) => {
+test('a demo combined visit draws a modeled stream, explains the missing volume and labels its colour measured', async ({ page }) => {
   const data = demoDerivedJson() as unknown as DerivedDataset
   const session = data.sessions.find(s => s.id === sessions.combined)!
-  // F1: the device reports no volume or flow for a urination in a visit with stool.
+  // F1: the device reports no volume or flow for a urination in a visit with stool. Since
+  // the owner's decision of 2026-12-11 the urination is drawn as a modeled stream.
   expect(session.voids[0]!.volumeMl).toBeNull()
   expect(session.voids[0]!.colorHex).toMatch(/^#[0-9a-f]{6}$/i)
+  const compiled = compileForDataset(session, data)
+  if (!compiled.ok) throw new Error(compiled.error)
+  expect(compiled.script.events.filter(e => e.kind === 'urine')).toEqual([expect.objectContaining({ volumeMeasured: false, colorMeasured: true })])
   const replay = await openReplay(page, session.id)
-  expect(demoCaptions(data, session.id).some(t => t.startsWith('Urination detected, volume not measured'))).toBe(true)
-  await expect(replay.getByRole('region', { name: 'What you are seeing' }).locator('summary .name', { hasText: /^Stool 1\b/ })).toBeVisible()
+  const captions = demoCaptions(data, session.id)
+  expect(captions).toContain(CAPTION_STREAM_MODELED + ' (modeled)')
+  expect(captions.some(t => t.startsWith('Urination detected, volume not measured'))).toBe(false)
+  const list = replay.getByRole('region', { name: 'What you are seeing' })
+  await expect(list.locator('summary .name', { hasText: /^Stool 1\b/ })).toBeVisible()
+  const event = list.locator('li').filter({ has: page.locator('summary', { hasText: 'Urination 1' }) }).first()
+  await event.locator('summary').click()
+  const volume = event.locator('.fact').filter({ has: page.locator('dt', { hasText: /^Volume$/ }) })
+  await expect(volume).toHaveAttribute('data-kind', 'unavailable')
+  await expect(volume).toContainText('not measured (stream modeled)')
+  await expect(volume.locator('.badge')).toHaveCount(0)
+  await expect(event.locator('.fact[data-kind="measured"]').filter({ has: page.locator('dt', { hasText: /volume|flow/i }) })).toHaveCount(0)
   const detail = page.locator('details.record-detail')
   await detail.locator('summary').click()
   const voidRecord = detail.locator('article.void').first()

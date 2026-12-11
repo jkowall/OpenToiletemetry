@@ -216,6 +216,16 @@ function checkUrine(script: FlushScript, ev: UrineEvent, what: string, out: stri
   if (ev.peakFlowSource === 'measured' && ev.avgFlowSource !== undefined && ev.avgFlowSource !== 'measured') {
     out.push(`${what}: the peak flow is measured but the average flow is not`)
   }
+  if (ev.volumeMeasured !== undefined && typeof ev.volumeMeasured !== 'boolean') {
+    out.push(`${what}: volumeMeasured is not a boolean`)
+  }
+  if (ev.volumeMeasured === false) {
+    // a modeled stream: no device value may be presented as drawn
+    if (ev.avgFlowSource !== 'default') {
+      out.push(`${what}: volumeMeasured is false but avgFlowSource is '${String(ev.avgFlowSource)}', not 'default'`)
+    }
+    if (ev.flowMeasured !== false) out.push(`${what}: volumeMeasured is false but flowMeasured is not false`)
+  }
   if (ev.capped !== undefined && typeof ev.capped !== 'boolean') out.push(`${what}: capped is not a boolean`)
   if (ev.capped === true && ev.flowMeasured === true) {
     out.push(`${what}: flowMeasured is true but the void is drawn faster than measured (capped)`)
@@ -410,11 +420,35 @@ function checkHud(script: FlushScript, out: string[]): void {
   })
 }
 
+/**
+ * A modeled stream (UrineEvent.volumeMeasured false) has no measured volume, so no
+ * urine.volume readout over its window may carry kind 'measured'.
+ */
+function checkModeledVolumes(script: FlushScript, out: string[]): void {
+  if (!Array.isArray(script.events) || !Array.isArray(script.hud)) return
+  script.events.forEach((ev, i) => {
+    if (ev?.kind !== 'urine' || ev.volumeMeasured !== false) return
+    script.hud.forEach((item, j) => {
+      if (item?.id !== 'urine.volume' || item.kind !== 'measured') return
+      // strict overlap: consecutive voids may touch at an end point. A point window
+      // (t0 equal to t1) belongs to the stream from its start up to, not including, its end.
+      const a = item.t0 ?? -Infinity
+      const b = item.t1 ?? Infinity
+      const point = Math.abs(b - a) <= TIME_EPS
+      const overlaps = point
+        ? a >= ev.t0 - TIME_EPS && a < ev.t1 - TIME_EPS
+        : a < ev.t1 - TIME_EPS && b > ev.t0 + TIME_EPS
+      if (overlaps) out.push(`hud item ${j} (urine.volume): shown as measured over event ${i}, whose volume is modeled`)
+    })
+  })
+}
+
 export function validateScript(script: FlushScript): string[] {
   const out: string[] = []
   checkHeader(script, out)
   checkTimeline(script, out)
   if (Array.isArray(script.timeline) && script.timeline.length >= 2) checkEvents(script, out)
   checkHud(script, out)
+  checkModeledVolumes(script, out)
   return out
 }

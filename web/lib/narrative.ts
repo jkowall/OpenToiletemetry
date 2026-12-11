@@ -4,7 +4,12 @@ import { GRAVITY } from '../../src/sim/stool.ts'
 import { scriptFlushS } from '../../src/audio/index.ts'
 import { SIM_DT, tickForTime, urineRateAt } from '../../src/contracts/emission.ts'
 import type { CurvePoint, FlushScript, HudItem, ScriptEvent } from '../../src/contracts/script.ts'
-import { CAPTION_IDLE_TAIL, CAPTION_VOLUME_NOT_MEASURED } from '../../src/script/constants.ts'
+import {
+  CAPTION_IDLE_TAIL,
+  CAPTION_STREAM_MODELED,
+  CAPTION_STREAM_MODELED_FLOW_MEASURED,
+  CAPTION_VOLUME_NOT_MEASURED,
+} from '../../src/script/constants.ts'
 import { inputsAreMadeUp } from '../../src/skins/shared/scene-info.ts'
 import { REPLAY_INTERVAL_HUD_ID } from '../../src/export/sharecard.ts'
 import { realTimeAt, startOf } from '#source/ui-core/replay/describe.ts'
@@ -271,6 +276,10 @@ function storyEvents(script: FlushScript, forward: Clock) {
       // Detection is delivered even when the device supplied no volume.
       const kind = inputsAreMadeUp(script) ? 'made-up input' : 'measured'
       events.push({ ...e, text: e.text + ' (' + kind + ')' })
+    } else if (e.kind === 'caption' && (e.text === CAPTION_STREAM_MODELED || e.text === CAPTION_STREAM_MODELED_FLOW_MEASURED)) {
+      // A void without a usable volume is drawn as a modeled stream: the row carries the
+      // modeled kind, never measured, whatever the inputs were.
+      events.push({ ...e, text: e.text + ' (modeled)' })
     } else events.push(e)
     if (e.kind === 'urine' && realTimeAt(forward, e.t1) - realTimeAt(forward, e.t0) < e.t1 - e.t0 - 1e-6) {
       const rows = script.hud.filter(h => h.t0 === e.t0 && h.t1 === e.t1)

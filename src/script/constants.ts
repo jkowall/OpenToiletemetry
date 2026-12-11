@@ -105,11 +105,20 @@ export const CURVE_SAMPLES = 81
 export const LOBE_SAMPLES = 41
 
 /**
- * How long the 'volume not measured' caption holds the urine slot, seconds, when the void
- * has no measured active time. With one, the slot spans the active time instead, bounded
- * below by this and above by MAX_VOID_DRAWN_S.
+ * Shortest slot a void without a measured volume takes, seconds: the modeled stream of a
+ * void without a usable volume (planVoid in urine.ts) is never drawn for less than this,
+ * and the caption-only fallback for values no finite curve can carry holds the slot this
+ * long when the void has no measured active time.
  */
 export const UNMEASURED_VOID_CAPTION_S = 3
+
+/**
+ * Flow time of the modeled stream drawn for a void without a usable volume and without a
+ * measured active time, seconds. A drawing default with no measured basis: it only gives
+ * the stream a readable length. With a measured active time the flow time is that time
+ * divided by EXPECTED_ACTIVE_FLOW_RATIO instead.
+ */
+export const DEFAULT_MODELED_FLOW_TIME_S = 20
 
 /**
  * A void drawn further than this from its delivered timestamp (or without one) is
@@ -154,7 +163,26 @@ export const MAX_PAPER_EVENTS = 100
  */
 export const MAX_VOIDS_DRAWN = 12
 
+/**
+ * Caption of the caption-only fallback: a void whose values are so extreme that no finite
+ * curve can carry them. A void without a usable volume is drawn as a modeled stream
+ * instead (CAPTION_STREAM_MODELED).
+ */
 export const CAPTION_VOLUME_NOT_MEASURED = 'Urination detected, volume not measured'
+
+/**
+ * Caption over the modeled stream of a void without a usable volume (a combined visit, F1,
+ * or a volume derive rejected). Volume and flow are not measured; the stream is drawn
+ * from a default flow so the urination is visible, and is labelled modeled.
+ */
+export const CAPTION_STREAM_MODELED = 'Urination detected; volume and flow not measured, stream modeled'
+
+/**
+ * Caption over the modeled stream of a void whose volume derive rejected while the device
+ * did measure its flow: the flow is a measurement (shown as one by the readouts) that the
+ * stream does not draw, so the caption does not call it not measured.
+ */
+export const CAPTION_STREAM_MODELED_FLOW_MEASURED = 'Urination detected; volume not measured, stream modeled'
 
 /**
  * Label of the compressed idle tail before the flush on a visit with no stool. It is a

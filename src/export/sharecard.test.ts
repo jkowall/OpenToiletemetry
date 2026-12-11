@@ -165,6 +165,18 @@ describe('selectHeadlines', () => {
     expect(selectHeadlines(hud, 10).map((x) => x.id)).toEqual(['d', 'g', 'b', 'f', 'a'])
     expect(selectHeadlines(hud, 0)).toEqual([])
   })
+  it('skips a placeholder with a note, such as a modeled stream\'s volume (review of 2026-12-11)', () => {
+    const h = selectHeadlines([
+      item('urine.volume', 'derived', 'not measured (stream modeled)', ''),
+      item('urine.flow.max', 'derived', 'not measured (default shape)', ''),
+      item('x', 'derived', 'Not available'),
+      item('y', 'modeled', 'unavailable (no data)'),
+      item('urine.active_time', 'measured', '20', 's'),
+    ])
+    expect(h.map((x) => x.id)).toEqual(['urine.active_time'])
+    // a value that only mentions the words later is not a placeholder
+    expect(selectHeadlines([item('cls', 'derived', 'medium, not measured twice')]).map((x) => x.id)).toEqual(['cls'])
+  })
   it('puts numbers before words inside a kind, and keeps the modeled band as given', () => {
     const h = selectHeadlines([item('cls', 'measured', 'medium'), item('vol', 'measured', '250', 'mL'), item('len', 'modeled', '12 to 18', 'cm')])
     expect(h.map((x) => x.id)).toEqual(['vol', 'cls', 'len'])

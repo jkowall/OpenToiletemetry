@@ -9,11 +9,18 @@
  * compressed; `timeline` maps sim time to real elapsed seconds.
  *
  * ELIGIBILITY (normative; never invent a physical event the data does not support):
- *  - One UrineEvent per VoidRecord with volumeMl > 0. A void with no volume produces NO
- *    urine event; instead a CaptionEvent ('Urination detected, volume not measured') and
- *    a HudItem with value 'not measured'. That caption's slot spans the void's measured
- *    active time when there is one (bounded to 3 s .. 120 s; a combined visit, where the
- *    device reports no volume or flow, keeps its measured active time), else 3 s.
+ *  - One UrineEvent per VoidRecord with volumeMl > 0. A void with no usable volume (a
+ *    combined visit, where the device reports no volume or flow, or a volume derive
+ *    rejected) is drawn as a MODELED stream (amended 2026-12-11, see CONTRACT CHANGE
+ *    below): a UrineEvent with volumeMeasured false, a caption ('Urination detected;
+ *    volume and flow not measured, stream modeled'; 'Urination detected; volume not
+ *    measured, stream modeled' when the device did measure the flow, which the readouts
+ *    then show as measured and the stream does not draw) over it, and a HudItem whose
+ *    volume value is 'not measured (stream modeled)'. Only a void whose values are so extreme
+ *    that no finite curve can carry them still produces no urine event; instead a
+ *    CaptionEvent ('Urination detected, volume not measured') and a HudItem with value
+ *    'not measured', whose slot spans the measured active time when there is one
+ *    (bounded to 3 s .. 120 s), else 3 s.
  *  - A void is drawn only when it carries urination evidence: the session's hasUrination,
  *    a urine.volume row (VoidRecord.t), or a positive volume, flow, osmolality or active
  *    time, or a valid colour (derive's VOID CONSTRUCTION rule). A zero active-time.pee
@@ -80,7 +87,22 @@ export interface UrineEvent {
   t1: number
   /** VoidRecord.index this event depicts */
   voidIndex: number
+  /**
+   * Volume the curve integrates to, mL. The measured void volume unless volumeMeasured is
+   * false; then it is the drawing's modeled volume and must never be shown or summed as a
+   * measurement.
+   */
   volumeMl: number
+  /**
+   * false when the void had no usable measured volume and the stream is modeled: volumeMl
+   * is then the drawing's modeled volume, DEFAULT_QAVG_ML_S times the flow time (the
+   * measured active time / EXPECTED_ACTIVE_FLOW_RATIO, or DEFAULT_MODELED_FLOW_TIME_S
+   * without one, shortened to a shorter recorded session length; bounded to 3 s ..
+   * 120 s), avgFlowSource is 'default' and flowMeasured
+   * false. Absent means true, for scripts written before the field existed. Anything that
+   * reads volumeMl as a measurement must check it.
+   */
+  volumeMeasured?: boolean
   /**
    * Emission rate over sim time, first point at t0 and last at t1, both with q = 0.
    * The trapezoid integral equals volumeMl within 1%. Sim time advances at real speed
@@ -300,4 +322,23 @@ export type CompileFn = (session: DerivedSession, ctx: CompileContext) => FlushS
  *    no measured badge is shown next to a value that does not exist.
  *  - A solver that applies the startTick catch-up (emission.ts) emits nothing before the
  *    start tick, or the early volume would count twice.
+ */
+
+/**
+ * CONTRACT CHANGE (2026-12-11, owner decision "draw a modeled stream on combined visits
+ * too"; flagged, additive):
+ *  - UrineEvent gains the optional field volumeMeasured. A void without a usable volume
+ *    is now drawn as a modeled stream instead of a caption only: one lobe at the default
+ *    average flow DEFAULT_QAVG_ML_S (avgFlowSource 'default'), peak = average /
+ *    DEFAULT_SHAPE_FACTOR (peakFlowSource 'modeled'), flowMeasured false, flow time from
+ *    the measured active time (activeS / EXPECTED_ACTIVE_FLOW_RATIO) or
+ *    DEFAULT_MODELED_FLOW_TIME_S (shortened to the recorded session length when that is
+ *    known and shorter), bounded to 3 s .. 120 s. The void's measured colour is kept.
+ *    volumeMl then carries the modeled volume, which only drawing (curve, water level,
+ *    tint) may use; every readout says the volume is not measured. A device flow
+ *    reported beside a rejected volume is never drawn, but stays a measurement in the
+ *    readouts, and the caption then omits "and flow".
+ *  - Older scripts without the field are read as volumeMeasured true. A validator accepts
+ *    the field when it is a boolean; when it is false, avgFlowSource must be 'default'
+ *    and flowMeasured false.
  */

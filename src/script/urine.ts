@@ -5,7 +5,11 @@
  *  - a void with a volume becomes a UrineEvent whose flow time is ALWAYS T = V / Qavg;
  *  - the device's average flow is used whenever it is reported, also without a peak (about
  *    18% of real flow voids, F2); the peak is then modeled from the default shape;
- *  - a void without a volume becomes a caption, never a physical event;
+ *  - a void without a usable volume (a combined visit, F1, or a volume derive rejected) is
+ *    drawn as a MODELED stream: the default average flow over the measured active time
+ *    (less the device's usual onset and tail overhead), or over a default flow time, with
+ *    volumeSource 'modeled'; the volume and flow are never shown as measured;
+ *  - only values so extreme that no finite curve can carry them become a caption alone;
  *  - active time is normally about T / 0.91 (the device's onset and tail detection, F4),
  *    and that overhead is never drawn; only active time beyond it, by more than a
  *    margin, becomes gaps between lobes, never a slower curve.
@@ -15,7 +19,8 @@
  * values. Pauses are shortened first; if the flow time alone is too long the whole
  * volume is drawn within the cap at a proportionally higher flow (same shape factor).
  * The plan records which of the two happened (`capped`) and the HUD says so; the drawn
- * curve still integrates to the measured volume.
+ * curve still integrates to the measured volume (or, for a modeled stream, to its
+ * modeled volume).
  */
 import type { VoidRecord } from '../contracts/derived.ts'
 import { MAX_COLOR_SAMPLES, decimateEvenly } from '../contracts/derived.ts'
@@ -29,6 +34,7 @@ import {
 } from '../contracts/models.ts'
 import {
   CURVE_SAMPLES,
+  DEFAULT_MODELED_FLOW_TIME_S,
   DEFAULT_QAVG_ML_S,
   EXPECTED_ACTIVE_FLOW_RATIO,
   LOBE_FRACTIONS,
@@ -40,10 +46,31 @@ import {
 } from './constants.ts'
 import { FINE_SHAPE_FACTOR_RANGE, curveGridFor, flowEnvelope, reconstructFlowCurve } from './flow.ts'
 
-/** A void with a volume: everything needed to draw it. */
-export interface MeasuredVoidPlan {
+/** A void that is drawn as a stream: everything needed to draw it. */
+export interface DrawnVoidPlan {
   kind: 'void'
   source: VoidRecord
+  /**
+   * 'measured': volumeMl is the device's void volume. 'modeled': the void had no usable
+   * volume and the whole stream is modeled (volumeMl = DEFAULT_QAVG_ML_S x flow time);
+   * copied to the event as volumeMeasured false.
+   */
+  volumeSource: 'measured' | 'modeled'
+  /**
+   * For a modeled stream, what its flow time rests on: 'active-time' (the measured active
+   * time less the device's usual overhead) or 'default' (DEFAULT_MODELED_FLOW_TIME_S).
+   * `bounded` is true when [UNMEASURED_VOID_CAPTION_S, MAX_VOID_DRAWN_S], or for the
+   * default the recorded session length, changed it. null for a measured volume.
+   */
+  modeledFlowTime: { basis: 'active-time' | 'default'; bounded: boolean } | null
+  /**
+   * For a modeled stream, the device's own flow values when it reported a usable average
+   * (a volume derive rejected beside a measured flow): measurements the readouts show as
+   * measured, but that the stream does NOT draw, since without a volume they cannot be
+   * checked against one. null when the device reported no usable flow (a combined visit,
+   * F1) and always null for a measured volume (whose flow is drawn).
+   */
+  deviceFlowNotDrawn: { qAvgMlS: number; qMaxMlS: number | null } | null
   volumeMl: number
   qAvgMlS: number
   qMaxMlS: number
@@ -87,14 +114,17 @@ export interface MeasuredVoidPlan {
   durationS: number
 }
 
-/** A void the device detected but could not size: shown as a caption only. */
+/**
+ * A void whose values are so extreme that no finite curve can carry them: shown as a
+ * caption only.
+ */
 export interface UnmeasuredVoidPlan {
   kind: 'unmeasured'
   source: VoidRecord
   durationS: number
 }
 
-export type VoidPlan = MeasuredVoidPlan | UnmeasuredVoidPlan
+export type VoidPlan = DrawnVoidPlan | UnmeasuredVoidPlan
 
 function isPositive(x: number | null | undefined): x is number {
   return typeof x === 'number' && Number.isFinite(x) && x > 0
@@ -132,10 +162,9 @@ function lobeCount(activeS: number | null, flowTimeS: number): 1 | 2 | 3 {
 }
 
 /**
- * A void without a volume (a combined visit: the device reports no volume or flow when
- * stool is present) is a caption, never a stream. Its slot spans the measured active
- * time when there is one (bounded to [UNMEASURED_VOID_CAPTION_S, MAX_VOID_DRAWN_S]), so
- * the replay keeps the one void quantity the device measured; otherwise a fixed slot.
+ * The caption-only fallback, for values no finite curve can carry. Its slot spans the
+ * measured active time when there is one (bounded to [UNMEASURED_VOID_CAPTION_S,
+ * MAX_VOID_DRAWN_S]); otherwise a fixed slot.
  */
 function unmeasured(v: VoidRecord): UnmeasuredVoidPlan {
   const durationS = isPositive(v.activeS)
@@ -144,17 +173,72 @@ function unmeasured(v: VoidRecord): UnmeasuredVoidPlan {
   return { kind: 'unmeasured', source: v, durationS }
 }
 
-export function planVoid(v: VoidRecord): VoidPlan {
-  if (!isPositive(v.volumeMl)) return unmeasured(v)
+/**
+ * A void without a usable volume (a combined visit: the device reports no volume or flow
+ * when stool is present, F1; or a supplied volume derive rejected) is drawn as a modeled
+ * stream, so the urination is visible without a number posing as a measurement. Its flow
+ * time is the measured active time less the device's usual onset and tail overhead
+ * (activeS / EXPECTED_ACTIVE_FLOW_RATIO, so that overhead is not drawn as flow), else
+ * DEFAULT_MODELED_FLOW_TIME_S, shortened to the recorded session length when that is
+ * known and shorter (a drawing default has no basis to run the replay past the recorded
+ * end); either way bounded to [UNMEASURED_VOID_CAPTION_S, MAX_VOID_DRAWN_S].
+ * It flows at the default average DEFAULT_QAVG_ML_S with the default shape, in one lobe
+ * (no pauses: there is no flow time to compare the active time with). The device's flow
+ * values are never drawn here, even when present: without a volume they cannot be
+ * checked against one. They are kept in deviceFlowNotDrawn so the readouts still show
+ * them as the measurements they are. The measured colour is kept (buildUrineEvent reads
+ * it from the source).
+ */
+function modeledStream(v: VoidRecord, recordedS: number): DrawnVoidPlan {
+  const basis = isPositive(v.activeS) ? 'active-time' : 'default'
+  const rawS = basis === 'active-time' ? v.activeS! / EXPECTED_ACTIVE_FLOW_RATIO : DEFAULT_MODELED_FLOW_TIME_S
+  // a known length of 0 (a record whose end equals its start) is still known: the 3 s floor applies
+  const recordedKnown = Number.isFinite(recordedS) && recordedS >= 0
+  const fitS = basis === 'default' && recordedKnown ? Math.min(rawS, recordedS) : rawS
+  const flowTimeS = Math.min(Math.max(fitS, UNMEASURED_VOID_CAPTION_S), MAX_VOID_DRAWN_S)
+  const device = measuredFlow(v)
+  const qAvgMlS = DEFAULT_QAVG_ML_S
+  const qMaxMlS = qAvgMlS / DEFAULT_SHAPE_FACTOR
+  return {
+    kind: 'void',
+    source: v,
+    volumeSource: 'modeled',
+    modeledFlowTime: { basis, bounded: flowTimeS !== rawS },
+    deviceFlowNotDrawn: device === null ? null : { qAvgMlS: device.qAvg, qMaxMlS: device.qMax },
+    volumeMl: qAvgMlS * flowTimeS,
+    qAvgMlS,
+    qMaxMlS,
+    flowMeasured: false,
+    avgFlowSource: 'default',
+    peakFlowSource: 'modeled',
+    flowInconsistent: false,
+    flowTimeS,
+    drawnFlowTimeS: flowTimeS,
+    drawnQAvgMlS: qAvgMlS,
+    drawnQMaxMlS: qMaxMlS,
+    capped: 'none',
+    lobeDurationsS: [flowTimeS],
+    pauseS: 0,
+    durationS: flowTimeS,
+  }
+}
+
+/**
+ * `recordedS` is the session's recorded length in seconds (absent or not positive when it
+ * is not known); only the modeled stream's default flow time uses it. An options object,
+ * so `voids.map(planVoid)` cannot pass the array index as a length.
+ */
+export function planVoid(v: VoidRecord, opts: { recordedS?: number } = {}): VoidPlan {
+  if (!isPositive(v.volumeMl)) return modeledStream(v, opts.recordedS ?? Infinity)
   const volumeMl = v.volumeMl
   const device = measuredFlow(v)
   // Without a device average, the only timing the data supports is the active time.
-  const avgFlowSource: MeasuredVoidPlan['avgFlowSource'] =
+  const avgFlowSource: DrawnVoidPlan['avgFlowSource'] =
     device !== null ? 'measured' : isPositive(v.activeS) ? 'active-time' : 'default'
   const qAvgMlS =
     device?.qAvg ?? (avgFlowSource === 'active-time' ? volumeMl / v.activeS! : DEFAULT_QAVG_ML_S)
   // F2: an average without a peak is still a measurement; only the peak is modeled.
-  const peakFlowSource: MeasuredVoidPlan['peakFlowSource'] =
+  const peakFlowSource: DrawnVoidPlan['peakFlowSource'] =
     device !== null && device.qMax !== null ? 'measured' : 'modeled'
   const qMaxMlS = device?.qMax ?? qAvgMlS / DEFAULT_SHAPE_FACTOR
   const flowTimeS = volumeMl / qAvgMlS
@@ -174,9 +258,12 @@ export function planVoid(v: VoidRecord): VoidPlan {
     return unmeasured(v)
   }
 
-  const continuous: MeasuredVoidPlan = {
+  const continuous: DrawnVoidPlan = {
     kind: 'void',
     source: v,
+    volumeSource: 'measured',
+    modeledFlowTime: null,
+    deviceFlowNotDrawn: null,
     volumeMl,
     qAvgMlS,
     qMaxMlS,
@@ -212,7 +299,7 @@ export function planVoid(v: VoidRecord): VoidPlan {
 }
 
 /** The same void drawn as one continuous lobe (used when pauses do not fit the session). */
-export function withoutPauses(plan: MeasuredVoidPlan): MeasuredVoidPlan {
+export function withoutPauses(plan: DrawnVoidPlan): DrawnVoidPlan {
   return {
     ...plan,
     capped: plan.capped === 'pauses' ? 'none' : plan.capped,
@@ -245,7 +332,7 @@ export function drawnPeakMlS(event: Pick<UrineEvent, 'curve'>): number {
  * the event's length), in time order, at most MAX_COLOR_SAMPLES of them spread evenly.
  * Invalid entries are dropped. Empty when the void has none.
  */
-function eventColorSamples(plan: MeasuredVoidPlan, shiftS: number): ColorSampleOnEvent[] {
+function eventColorSamples(plan: DrawnVoidPlan, shiftS: number): ColorSampleOnEvent[] {
   const lengthS = plan.durationS
   const inside: ColorSampleOnEvent[] = []
   for (const s of plan.source.colorSamples ?? []) {
@@ -263,7 +350,7 @@ function eventColorSamples(plan: MeasuredVoidPlan, shiftS: number): ColorSampleO
 const SAMPLE_EPS_S = 1e-6
 
 export function buildUrineEvent(
-  plan: MeasuredVoidPlan,
+  plan: DrawnVoidPlan,
   t0: number,
   exitAreaMm2: number,
   timing: NonNullable<UrineEvent['timing']> = 'delivered',
@@ -326,6 +413,8 @@ export function buildUrineEvent(
     avgFlowSource: plan.avgFlowSource,
     peakFlowSource: plan.peakFlowSource,
     capped: plan.capped === 'flow-time',
+    // written only when false, so a measured void's event is unchanged from older scripts
+    ...(plan.volumeSource === 'modeled' ? { volumeMeasured: false } : {}),
     colorSamples: colorMeasured ? eventColorSamples(plan, colorShiftS) : [],
   }
 }

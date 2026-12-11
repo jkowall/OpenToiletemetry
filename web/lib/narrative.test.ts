@@ -9,6 +9,7 @@ import { createRecordingContext } from '../../src/skins/clay/recording-context.t
 import { describeEvents, realTimeAt } from '#source/ui-core/replay/describe.ts'
 import { createLabels } from '../stage/labels.ts'
 import { intervalNote, replayHud } from './hud.ts'
+import { CAPTION_STREAM_MODELED, CAPTION_STREAM_MODELED_FLOW_MEASURED } from '../../src/script/constants.ts'
 import { activeCaptions, captionParts, emittingAt, GAP_CAPTION_TEXT, narrativeScript } from './narrative.ts'
 import { narrativeSkin, narrativeSolver } from './narrative-playback.ts'
 import { eventDescriptions } from './replay-description.ts'
@@ -335,8 +336,39 @@ it('keeps each evacuation length separate from a multi-evacuation session estima
   expect(actual).toEqual(expected)
 })
 
-it('tags detection with its source when a detected void has no volume', () => {
+it('a detected void without a volume is a modeled stream whose caption row is modeled', () => {
+  // Owner decision 2026-12-11: this used to be the caption-only "volume not measured".
   const session = makeSession({ voids: [makeVoid({ volumeMl: null, activeS: null, qAvgMlS: null })] })
+  for (const madeUp of [true, false]) {
+    const script = narrativeScript({ ...compile(session, context), inputSource: madeUp ? 'made-up' : 'device' }, session)
+    const streams = script.events.filter(e => e.kind === 'urine')
+    expect(streams).toHaveLength(1)
+    expect(streams[0]).toMatchObject({ volumeMeasured: false })
+    const cue = script.events.find(e => e.kind === 'caption' && e.text.startsWith('Urination detected'))
+    if (cue?.kind !== 'caption') throw Error('Expected a detected void')
+    expect(cue.text).toBe(CAPTION_STREAM_MODELED + ' (modeled)')
+    const shown = activeCaptions(script, (cue.t0 + cue.t1) / 2)
+    expect(shown).toContainEqual({ text: CAPTION_STREAM_MODELED, kind: 'modeled' })
+    expect(shown.some(c => c.text.startsWith('Urination detected') && c.kind !== 'modeled')).toBe(false)
+  }
+})
+
+it('a modeled stream beside a measured flow has its own caption, also a modeled row', () => {
+  // a volume derive rejected while the device measured the flow: the caption does not call
+  // the flow not measured, and the row is still modeled
+  const session = makeSession({ voids: [makeVoid({ volumeMl: null, activeS: null })] })
+  for (const madeUp of [true, false]) {
+    const script = narrativeScript({ ...compile(session, context), inputSource: madeUp ? 'made-up' : 'device' }, session)
+    const cue = script.events.find(e => e.kind === 'caption' && e.text.startsWith('Urination detected'))
+    if (cue?.kind !== 'caption') throw Error('Expected a detected void')
+    expect(cue.text).toBe(CAPTION_STREAM_MODELED_FLOW_MEASURED + ' (modeled)')
+    const shown = activeCaptions(script, (cue.t0 + cue.t1) / 2)
+    expect(shown).toContainEqual({ text: CAPTION_STREAM_MODELED_FLOW_MEASURED, kind: 'modeled' })
+  }
+})
+
+it('tags detection with its source in the caption-only fallback for values no curve can carry', () => {
+  const session = makeSession({ voids: [makeVoid({ volumeMl: 1e-320, qAvgMlS: 1e300, qMaxMlS: 1e305, activeS: null })] })
   for (const madeUp of [true, false]) {
     const script = narrativeScript({ ...compile(session, context), inputSource: madeUp ? 'made-up' : 'device' }, session)
     const cue = script.events.find(e => e.kind === 'caption' && e.text.startsWith('Urination detected'))

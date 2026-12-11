@@ -6,6 +6,11 @@
 import type { Buoyancy, DerivedSession, SizeClass, StoolRecord, VoidRecord } from '../contracts/derived.ts'
 import type { Rng } from '../contracts/emission.ts'
 import type { CompileContext } from '../contracts/script.ts'
+import {
+  DEFAULT_MODELED_FLOW_TIME_S,
+  EXPECTED_ACTIVE_FLOW_RATIO,
+  UNMEASURED_VOID_CAPTION_S,
+} from './constants.ts'
 import { FIXTURE_REGISTRY, FIXTURE_SETTINGS } from './fixtures.ts'
 
 export const TEST_START = '2026-05-01T12:00:00Z'
@@ -126,16 +131,22 @@ function randomHex(rng: Rng): string {
 /** One void; returns the record and the real seconds it needs. */
 function randomVoid(rng: Rng, index: number): { record: VoidRecord; neededS: number } {
   if (chance(rng, 0.08)) {
+    const activeS = chance(rng, 0.5) ? between(rng, 3, 30) : null
     const record = makeVoid({
       index,
       volumeMl: null,
       qAvgMlS: null,
       qMaxMlS: null,
-      activeS: chance(rng, 0.5) ? between(rng, 3, 30) : null,
+      activeS,
       colorHex: null,
       flowAvailable: false,
     })
-    return { record, neededS: 5 }
+    // drawn as a modeled stream: the active time less the usual overhead, or the default
+    const neededS =
+      activeS === null
+        ? DEFAULT_MODELED_FLOW_TIME_S
+        : Math.max(UNMEASURED_VOID_CAPTION_S, activeS / EXPECTED_ACTIVE_FLOW_RATIO)
+    return { record, neededS }
   }
   const volumeMl = Math.round(between(rng, 30, 800))
   const colorHex = chance(rng, 0.7) ? randomHex(rng) : null

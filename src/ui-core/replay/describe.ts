@@ -186,11 +186,25 @@ function classBand(table: Readonly<Record<string, Band>>, x: number): Band | nul
   return bands.find((b) => Math.abs(b.mid - x) <= tol * Math.max(1, Math.abs(x))) ?? bands.find((b) => x >= b.lo && x <= b.hi) ?? null
 }
 
+/**
+ * Whether the window [a, b] shares time with [s, e]. Windows that only touch (one ends
+ * where the other starts) do not: consecutive voids must not read each other's values.
+ * A zero-length window counts at its start instant only.
+ */
+export function windowsOverlap(a: number, b: number, s: number, e: number): boolean {
+  const end = Math.max(b, a)
+  const evEnd = Math.max(e, s)
+  return (a < evEnd || a === s) && (s < end || s === a)
+}
+
 /** A HUD value of a metric id whose window overlaps [t0, t1], as a number, or null. */
 function hudNumber(hud: readonly HudItem[] | undefined, id: string, t0: number, t1: number): number | null {
   for (const h of hud ?? []) {
     if (!h || h.id !== id || h.kind !== 'measured') continue
-    if (finite(h.t0) && finite(h.t1) && !(h.t0 <= Math.max(t1, t0 + 1) && t0 < Math.max(h.t1, h.t0 + 1))) continue
+    // each supplied bound counts on its own; an omitted bound is open on that side
+    const a = finite(h.t0) ? h.t0 : -Infinity
+    const b = finite(h.t1) ? h.t1 : Infinity
+    if (!windowsOverlap(a, b, t0, t1)) continue
     const x = typeof h.value === 'number' ? h.value : Number(String(h.value).replace(/,/g, ''))
     if (finite(x)) return x
   }
@@ -433,7 +447,46 @@ function measuredAvgFlow(ev: UrineEvent, session: DescribeSession, hud: readonly
   return hudNumber(hud, M.urineFlowAvg, ev.t0, ev.t1)
 }
 
+/** Volume fact of a void drawn as a modeled stream: no number, no badge. */
+export const VOLUME_STREAM_MODELED_TEXT = 'not measured (stream modeled)'
+
+/** Note under a void drawn as a modeled stream (UrineEvent.volumeMeasured false). */
+export const MODELED_STREAM_NOTE =
+  'The device did not measure the volume or flow of this urination, so the whole stream is modeled from a default flow. Only values labelled measured, such as the colour, come from the device.'
+
+/**
+ * Note under a modeled stream whose device flow is measured but not drawn (a volume derive
+ * rejected beside a measured flow): the flow is a measurement, so it is not called missing.
+ */
+export const MODELED_STREAM_FLOW_MEASURED_NOTE =
+  'The device did not measure the volume of this urination, so the whole stream is modeled from a default flow. Its measured flow is listed but not drawn, because without a volume it cannot be checked. Only values labelled measured come from the device.'
+
+/** Label of the measured average flow of a modeled stream, which the stream does not draw. */
+export const MODELED_STREAM_MEASURED_AVG_LABEL = 'Average flow (measured, not drawn without a volume)'
+
+/**
+ * The device's usable average flow of a void drawn as a modeled stream: the HUD's
+ * measured readout over the event, else the session's void when derive marked its
+ * average usable. null when the device reported none (a combined visit).
+ */
+function modeledStreamDeviceAvg(ev: UrineEvent, session: DescribeSession, hud: readonly HudItem[] | undefined): number | null {
+  const fromHud = hudNumber(hud, M.urineFlowAvg, ev.t0, ev.t1)
+  if (fromHud !== null && fromHud > 0) return fromHud
+  const v = (session?.voids ?? []).find((x) => x && x.index === ev.voidIndex)
+  if (!v || !(v.flowAvailable === true || v.avgFlowAvailable === true)) return null
+  if (!finite(v.qAvgMlS) || v.qAvgMlS <= 0) return null
+  // the compiler's validity rule (src/script/urine.ts measuredFlow): a peak that is not
+  // positive or below the average makes the pair inconsistent, so neither is a usable
+  // measurement and the event list must not bring back a flow the compiler rejected
+  if (finite(v.qMaxMlS) && (v.qMaxMlS <= 0 || v.qAvgMlS > v.qMaxMlS)) return null
+  return v.qAvgMlS
+}
+
 function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly HudItem[]): Pick<ReplayItem, 'title' | 'facts' | 'note'> {
+  // a void without a usable volume, drawn as a modeled stream (absent: an older script, measured)
+  const volumeModeled = ev.volumeMeasured === false
+  // a modeled stream beside a measured device flow (a rejected volume): the flow stays a measurement
+  const modeledDeviceAvg = volumeModeled ? modeledStreamDeviceAvg(ev, session, hud) : null
   const flowS = flowingSeconds(ev)
   const peak = ev.curve.reduce((m, p) => (p.q > m ? p.q : m), 0)
   const avg = flowS > 0 ? ev.volumeMl / flowS : 0
@@ -480,7 +533,11 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
             value: `${fmtNum(flowS, 1)} s${noBandSuffix(
               drawnFaster
                 ? CAPPED_DRAWING_REASON
-                : ev.avgFlowSource === 'active-time'
+                : volumeModeled
+                  ? modeledDeviceAvg !== null
+                    ? 'a modeled stream; the device did not report the volume or the flow time'
+                    : 'a modeled stream; the device did not report the volume, the flow or the flow time'
+                  : ev.avgFlowSource === 'active-time'
                   ? 'the stream is drawn over the measured active time; the device did not report the flow time'
                   : 'drawn from an assumed default flow; the device did not report the flow time',
             )}`,
@@ -493,8 +550,15 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
       ? [{ label: 'Timing (modeled)', value: URINE_TIMING_TEXT[timing], kind: 'modeled' }]
       : []
   const facts: ReplayFact[] = [
-    { label: 'Volume', value: `${fmtNum(ev.volumeMl, 0)} mL`, kind: 'measured', id: M.urineVolume },
-    ...avgFlowFacts(ev, avg, measuredAvg, drawnFaster),
+    volumeModeled
+      ? { label: 'Volume', value: VOLUME_STREAM_MODELED_TEXT, kind: 'derived', unavailable: true, id: M.urineVolume }
+      : { label: 'Volume', value: `${fmtNum(ev.volumeMl, 0)} mL`, kind: 'measured', id: M.urineVolume },
+    ...(modeledDeviceAvg !== null
+      ? [
+          ...avgFlowFacts(ev, avg, measuredAvg, drawnFaster).filter((f) => !f.unavailable),
+          { label: MODELED_STREAM_MEASURED_AVG_LABEL, value: `${fmtNum(modeledDeviceAvg, 1)} mL/s`, kind: 'measured' as const, id: M.urineFlowAvg },
+        ]
+      : avgFlowFacts(ev, avg, measuredAvg, drawnFaster)),
     ...peakFacts,
     ...flowTimeFacts,
     { label: 'Peak of the drawn curve', value: `${fmtNum(peak, 1)} mL/s${noBandSuffix(peakReason)}`, kind: 'modeled' },
@@ -510,7 +574,13 @@ function describeUrine(ev: UrineEvent, session?: DescribeSession, hud?: readonly
   return {
     title: `Urination ${ev.voidIndex + 1}`,
     facts,
-    note: gapped ? DRAWN_WITH_GAP_NOTE : 'The curve shape is a reconstruction that honours the measured volume.',
+    note: volumeModeled
+      ? modeledDeviceAvg !== null
+        ? MODELED_STREAM_FLOW_MEASURED_NOTE
+        : MODELED_STREAM_NOTE
+      : gapped
+        ? DRAWN_WITH_GAP_NOTE
+        : 'The curve shape is a reconstruction that honours the measured volume.',
   }
 }
 
@@ -730,13 +800,27 @@ export function describeReadouts(script: Pick<FlushScript, 'events' | 'hud'>): R
     .map(hudFact)
 }
 
-/** The first physical event whose span overlaps the HUD item's window, or -1. */
+/**
+ * The event kinds a HUD item may be listed under, by its id: urine readouts under a
+ * urination, stool readouts under a stool or the toilet paper of its wrap-up; anything else
+ * under any physical event. A modeled stream on a combined visit overlaps the stool's
+ * windows, so time overlap alone would put stool readouts under the urination.
+ */
+export function hudOwnerKinds(id: string): readonly ScriptEvent['kind'][] | null {
+  if (id.startsWith('urine.') || id.startsWith('hud.urine.')) return ['urine']
+  if (id.startsWith('stool.') || id.startsWith('hud.stool.')) return ['stool', 'paper']
+  return null
+}
+
+/** The first physical event of an owning kind whose span overlaps the HUD item's window, or -1. */
 function hostEventIndex(events: readonly ScriptEvent[], h: HudItem): number {
   if (!finite(h.t0) || !finite(h.t1)) return -1
   const a = h.t0
   const b = Math.max(h.t1, a)
+  const owners = hudOwnerKinds(h.id)
   return events.findIndex((ev) => {
     if (ev.kind === 'caption') return false
+    if (owners !== null && !owners.includes(ev.kind)) return false
     const s = startOf(ev)
     const e = Math.max(endOf(ev), s + 1)
     return s <= b && a < e

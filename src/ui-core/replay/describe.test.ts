@@ -3,7 +3,7 @@ import type { FlushScript, StoolEvent, UrineEvent } from '../../contracts/script
 import { FIXTURE_SCRIPTS } from '../../script/index.ts'
 import { M } from '../../contracts/metric-ids.ts'
 import { derive } from '../../derive/index.ts'
-import { realPeeOnly } from '../../derive/real-shape.ts'
+import { realCombined, realPeeOnly } from '../../derive/real-shape.ts'
 import { UTC_SETTINGS } from '../../derive/testing.ts'
 import { compile } from '../../script/compile.ts'
 import {
@@ -22,6 +22,9 @@ import {
   isCappedUrine,
   isReplayable,
   modeledText,
+  MODELED_STREAM_FLOW_MEASURED_NOTE,
+  MODELED_STREAM_MEASURED_AVG_LABEL,
+  MODELED_STREAM_NOTE,
   NOT_MEASURED_TEXT,
   posterTime,
   realClockText,
@@ -29,6 +32,9 @@ import {
   realTimeAt,
   scrubValueText,
   summarize,
+  VOLUME_STREAM_MODELED_TEXT,
+  windowsOverlap,
+  hudOwnerKinds,
 } from './describe.ts'
 
 function script(over: Partial<FlushScript>): FlushScript {
@@ -280,9 +286,10 @@ describe('HUD items the list has no wording for', () => {
   })
 
   it('a modeled HUD count with only a note in parentheses still says it has no band (release C7)', () => {
-    const rows = [{ id: 'hud.stool.pieces', label: 'Long stool', value: 'drawn in 4 pieces (modeled length is over 20 cm)', unit: '', kind: 'modeled' as const, t0: 4, t1: 14 }]
-    const [u] = describeEvents(script({ events: [urine], hud: rows }))
-    const f = u!.facts.find((x) => x.label === 'Long stool')!
+    // a stool readout is listed under the stool it describes
+    const rows = [{ id: 'hud.stool.pieces', label: 'Long stool', value: 'drawn in 4 pieces (modeled length is over 20 cm)', unit: '', kind: 'modeled' as const, t0: 5, t1: 9 }]
+    const [st] = describeEvents(script({ events: [stool], hud: rows }))
+    const f = st!.facts.find((x) => x.label === 'Long stool')!
     expect(f.value).toMatch(/\d\s+to\s+-?\d|no band available/)
     expect(f.kind).toBe('modeled')
   })
@@ -552,5 +559,219 @@ describe('the real clock is called real only when the session length was measure
     expect(realClockText(s, 20)).toMatch(/^real \d+:\d\d$/)
     expect(scrubValueText(s, 20)).toMatch(/, real session clock \d+:\d\d$/)
     expect(describeEvents(s)[0]!.realModeled).toBeUndefined()
+  })
+})
+
+describe('a combined visit drawn as a modeled stream (owner decision 2026-12-11)', () => {
+  const ds = derive(
+    [realCombined({ id: 'combined', startMs: Date.parse('2026-12-01T11:00:00.000Z'), activePeeS: 15 })],
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+  )
+  const session = ds.sessions[0]!
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+  const item = describeEvents(compiled, session).find((i) => i.kind === 'urine')!
+  const fact = (label: string) => item.facts.filter((f) => f.label === label)
+
+  it('says volume not measured, stream modeled, with no number and no badge', () => {
+    expect(isReplayable(compiled)).toBe(true)
+    expect(fact('Volume')).toEqual([
+      { label: 'Volume', value: VOLUME_STREAM_MODELED_TEXT, kind: 'derived', unavailable: true, id: M.urineVolume },
+    ])
+    expect(VOLUME_STREAM_MODELED_TEXT).toBe('not measured (stream modeled)')
+    expect(item.note).toBe(MODELED_STREAM_NOTE)
+  })
+
+  it('never shows a number with a measured label for volume, flow or flow time', () => {
+    const ev = compiled.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    const modeledVolume = fmtNum(ev.volumeMl, 0)
+    for (const f of item.facts) {
+      if (f.kind === 'measured') expect(f.label, f.label).not.toMatch(/volume|flow/i)
+      expect(f.value, f.label).not.toContain(`${modeledVolume} mL`)
+    }
+    expect(fact('Average flow')).toEqual([{ label: 'Average flow', value: NOT_MEASURED_TEXT, kind: 'derived', unavailable: true }])
+    expect(fact('Flow time')).toEqual([{ label: 'Flow time', value: NOT_MEASURED_TEXT, kind: 'derived', unavailable: true }])
+    expect(fact(DRAWN_FLOW_DEFAULT_LABEL)[0]).toMatchObject({ kind: 'modeled' })
+    expect(fact('Stream drawn for')[0]).toMatchObject({ kind: 'modeled' })
+    expect(fact('Stream drawn for')[0]!.value).toMatch(/modeled stream/)
+    // the measured colour and the measured active time keep their badge
+    expect(fact('Colour')[0]).toMatchObject({ kind: 'measured' })
+    expect(item.facts.find((f) => f.id === M.urineActiveTime)).toMatchObject({ kind: 'measured', value: '15 s' })
+    // the text fallback says the same
+    const text = describeAsText(compiled, session).join('\n')
+    expect(text).toContain('Volume not measured (stream modeled)')
+    expect(text).not.toMatch(/Volume \d/)
+  })
+
+  it('an older script without the field still reads as a measured volume', () => {
+    const ev = compiled.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    const { volumeMeasured: _drop, ...older } = ev
+    void _drop
+    const facts = describeEvents(script({ events: [older, { kind: 'flush', t: 15 }] }))[0]!.facts
+    expect(facts.find((f) => f.label === 'Volume')).toMatchObject({ kind: 'measured' })
+  })
+})
+
+describe('a modeled stream beside a measured flow (a rejected volume, review of 2026-12-11)', () => {
+  // a pee-only visit whose urine.volume row is '0': derive keeps the flow measured
+  const ds = derive(
+    [realPeeOnly({ id: 'rejected', startMs: Date.parse('2026-12-01T07:00:00.000Z') })].map((s) => ({
+      ...s,
+      metrics: (s.metrics ?? []).map((m) => (m.series === 'urine.volume' ? { ...m, value: '0' } : m)),
+    })),
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+  )
+  const session = ds.sessions[0]!
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+  const v = session.voids[0]!
+
+  for (const [name, withSession] of [['with the session', true], ['from the script alone', false]] as const) {
+    it(`lists the measured flow as measured and never calls it not measured (${name})`, () => {
+      const item = describeEvents(compiled, withSession ? session : undefined).find((i) => i.kind === 'urine')!
+      expect(item.note).toBe(MODELED_STREAM_FLOW_MEASURED_NOTE)
+      expect(item.facts.find((f) => f.label === 'Volume')).toMatchObject({ value: VOLUME_STREAM_MODELED_TEXT, unavailable: true })
+      expect(item.facts.filter((f) => f.id === M.urineFlowAvg)).toEqual([
+        { label: MODELED_STREAM_MEASURED_AVG_LABEL, value: `${fmtNum(v.qAvgMlS!, 1)} mL/s`, kind: 'measured', id: M.urineFlowAvg },
+      ])
+      expect(item.facts.find((f) => f.id === M.urineFlowMax)).toMatchObject({ kind: 'measured' })
+      expect(item.facts.filter((f) => /flow/i.test(f.label) && f.value === NOT_MEASURED_TEXT && f.label !== 'Flow time')).toEqual([])
+      expect(item.facts.find((f) => f.label === 'Stream drawn for')!.value).not.toMatch(/the flow or/)
+      // the drawn default rate stays a modeled drawing value
+      expect(item.facts.find((f) => f.label === DRAWN_FLOW_DEFAULT_LABEL)).toMatchObject({ kind: 'modeled' })
+    })
+  }
+
+  it('a combined visit (no device flow) keeps the not-measured wording', () => {
+    const combinedDs = derive(
+      [realCombined({ id: 'combined', startMs: Date.parse('2026-12-01T11:00:00.000Z'), activePeeS: 15 })],
+      UTC_SETTINGS,
+      { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+    )
+    const s = combinedDs.sessions[0]!
+    const c = compile(s, { settings: { ...combinedDs.settings, posture: 'auto' }, registry: combinedDs.registry, demo: true })
+    const item = describeEvents(c, s).find((i) => i.kind === 'urine')!
+    expect(item.note).toBe(MODELED_STREAM_NOTE)
+    expect(item.facts.find((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toBeUndefined()
+  })
+})
+
+describe('an inconsistent device flow beside a missing volume (review of PR #2)', () => {
+  // average 20 above peak 10 with both flags set: the compiler rejects the pair
+  const ds = derive(
+    [realPeeOnly({ id: 'inconsistent', startMs: Date.parse('2026-12-01T07:00:00.000Z') })].map((s) => ({
+      ...s,
+      metrics: (s.metrics ?? []).map((m) => (m.series === 'urine.volume' ? { ...m, value: '0' } : m)),
+    })),
+    UTC_SETTINGS,
+    { generatedAt: '2026-12-09T12:00:00Z', demo: true },
+  )
+  const base = ds.sessions[0]!
+  const session = {
+    ...base,
+    voids: base.voids.map((v) => ({ ...v, qAvgMlS: 20, qMaxMlS: 10, flowAvailable: true, avgFlowAvailable: true, metrics: {} })),
+  }
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+
+  it('the event list does not bring back a flow the compiler rejected', () => {
+    const item = describeEvents(compiled, session).find((i) => i.kind === 'urine')!
+    expect(item.note).toBe(MODELED_STREAM_NOTE)
+    expect(item.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
+    expect(item.facts.filter((f) => f.id === M.urineFlowAvg && f.kind === 'measured')).toEqual([])
+  })
+})
+
+describe('readouts stay with the event they describe on a combined visit (review of PR #2)', () => {
+  const ds = derive([realCombined({ id: 'overlap', startMs: Date.parse('2026-12-01T07:00:00.000Z') })], UTC_SETTINGS, {
+    generatedAt: '2026-12-09T12:00:00Z',
+    demo: true,
+  })
+  const session = ds.sessions[0]!
+  const compiled = compile(session, { settings: { ...ds.settings, posture: 'auto' }, registry: ds.registry, demo: true })
+
+  it('a stool readout whose window overlaps the modeled stream is listed under the stool', () => {
+    // the precondition: time to first spans the modeled stream and the first stool
+    const ttf = compiled.hud.find((h) => h.id === M.stoolTimeToFirst)!
+    const stream = compiled.events.find((e): e is UrineEvent => e.kind === 'urine')!
+    expect(ttf.t0!).toBeLessThan(stream.t1)
+    const items = describeEvents(compiled, session)
+    const urination = items.find((i) => i.kind === 'urine')!
+    const firstStool = items.find((i) => i.kind === 'stool')!
+    expect(urination.facts.filter((f) => typeof f.id === 'string' && f.id.startsWith('stool.'))).toEqual([])
+    expect(firstStool.facts.some((f) => f.id === M.stoolTimeToFirst)).toBe(true)
+  })
+
+  it('hudOwnerKinds maps urine and stool readouts to their own events', () => {
+    expect(hudOwnerKinds(M.urineFlowAvg)).toEqual(['urine'])
+    expect(hudOwnerKinds('hud.urine.flow_curve')).toEqual(['urine'])
+    expect(hudOwnerKinds(M.stoolTimeToFirst)).toEqual(['stool', 'paper'])
+    expect(hudOwnerKinds('hud.stool.pieces')).toEqual(['stool', 'paper'])
+    expect(hudOwnerKinds('hud.session.clock')).toBeNull()
+  })
+})
+
+describe('consecutive voids whose windows touch (review of PR #2)', () => {
+  // a modeled stream (no device flow) that ends exactly where a measured void starts
+  const modeled: UrineEvent = {
+    ...urine,
+    t0: 4,
+    t1: 8,
+    voidIndex: 0,
+    volumeMl: 48,
+    curve: [
+      { t: 4, q: 0 },
+      { t: 6, q: 24 },
+      { t: 8, q: 0 },
+    ],
+    flowMeasured: false,
+    avgFlowSource: 'default',
+    peakFlowSource: 'modeled',
+    volumeMeasured: false,
+  }
+  const measured: UrineEvent = {
+    ...urine,
+    t0: 8,
+    t1: 14,
+    voidIndex: 1,
+    curve: [
+      { t: 8, q: 0 },
+      { t: 11, q: 30 },
+      { t: 14, q: 0 },
+    ],
+    avgFlowSource: 'measured',
+    peakFlowSource: 'measured',
+  }
+  const hud = [{ id: M.urineFlowAvg, label: 'Average flow (void 2)', value: '14', unit: 'mL/s', kind: 'measured' as const, t0: 8, t1: 14 }]
+
+  it("the modeled void does not take the next void's measured flow", () => {
+    const items = describeEvents(script({ events: [modeled, measured, { kind: 'flush', t: 15 }], hud }))
+    const first = items.find((i) => i.kind === 'urine')!
+    expect(first.note).toBe(MODELED_STREAM_NOTE)
+    expect(first.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
+    expect(first.facts.filter((f) => f.id === M.urineFlowAvg && f.kind === 'measured')).toEqual([])
+  })
+
+  it('a readout with one bound only is matched by that bound (review of PR #2)', () => {
+    const only = (w: { t0?: number; t1?: number }) => [{ id: M.urineFlowAvg, label: 'Average flow', value: '14', unit: 'mL/s', kind: 'measured' as const, ...w }]
+    const first = (h: ReturnType<typeof only>) => describeEvents(script({ events: [modeled, measured, { kind: 'flush', t: 15 }], hud: h })).find((i) => i.kind === 'urine')!
+    // starts where the modeled void ends, or ends where it starts: not this void's flow
+    for (const w of [{ t0: 8 }, { t1: 4 }]) {
+      const item = first(only(w))
+      expect(item.note).toBe(MODELED_STREAM_NOTE)
+      expect(item.facts.filter((f) => f.label === MODELED_STREAM_MEASURED_AVG_LABEL)).toEqual([])
+    }
+    // a one-sided window that does reach into the void still counts
+    expect(first(only({ t0: 5 })).note).toBe(MODELED_STREAM_FLOW_MEASURED_NOTE)
+  })
+
+  it('windowsOverlap: touching windows do not overlap; shared time and contained instants do', () => {
+    expect(windowsOverlap(8, 14, 4, 8)).toBe(false)
+    expect(windowsOverlap(0, 4, 4, 8)).toBe(false)
+    expect(windowsOverlap(7.9, 14, 4, 8)).toBe(true)
+    expect(windowsOverlap(4, 8, 4, 8)).toBe(true)
+    expect(windowsOverlap(5, 5, 4, 8)).toBe(true)
+    expect(windowsOverlap(4, 4, 4, 8)).toBe(true)
+    expect(windowsOverlap(8, 8, 4, 8)).toBe(false)
+    expect(windowsOverlap(4, 8, 6, 6)).toBe(true)
   })
 })

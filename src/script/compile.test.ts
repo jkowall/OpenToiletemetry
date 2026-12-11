@@ -21,8 +21,12 @@ import {
 import { M } from '../contracts/metric-ids.ts'
 import { compile, realDurationOf, resolvePosture } from './compile.ts'
 import {
+  CAPTION_STREAM_MODELED,
   CAPTION_VOLUME_NOT_MEASURED,
+  DEFAULT_MODELED_FLOW_TIME_S,
+  DEFAULT_QAVG_ML_S,
   DISCLAIMER,
+  EXPECTED_ACTIVE_FLOW_RATIO,
   FLUSH_S,
   INTRO_S,
   MAX_FLUSH_S,
@@ -91,16 +95,32 @@ describe('fixtures', () => {
     expect(Math.max(...urine!.curve.map((p) => p.q))).toBeCloseTo(22.4, 6)
   })
 
-  it('2: seated combined session, a captioned urination without volume, then two Bristol 4 evacuations and 3 wads', () => {
+  it('2: seated combined session, a modeled stream without volume, then two Bristol 4 evacuations and 3 wads', () => {
     const script = FIXTURE_SCRIPTS[1]!
     expect(script.posture).toBe('seated')
-    // F1: the device reports no volume or flow for a urination in a visit with stool, so no
-    // stream is drawn; the caption lasts the measured active time (O1). This fixture used
-    // to carry a 260 mL volume, a shape the real account never produces.
-    expect(ofKind(script, 'urine')).toHaveLength(0)
+    // F1: the device reports no volume or flow for a urination in a visit with stool, so the
+    // stream is modeled (owner decision 2026-12-11; it used to be a caption only): the
+    // default flow over the measured 21.5 s active time less the usual overhead, with the
+    // measured colour. This fixture used to carry a 260 mL volume, a shape the real account
+    // never produces.
+    const [stream] = ofKind(script, 'urine')
+    expect(ofKind(script, 'urine')).toHaveLength(1)
+    expect(stream).toMatchObject({
+      volumeMeasured: false,
+      flowMeasured: false,
+      avgFlowSource: 'default',
+      peakFlowSource: 'modeled',
+      colorMeasured: true,
+      colorHex: '#d9bf4f',
+    })
+    const flowS = 21.5 / EXPECTED_ACTIVE_FLOW_RATIO
+    expect(stream!.t1 - stream!.t0).toBeCloseTo(flowS, 9)
+    expect(stream!.volumeMl).toBeCloseTo(DEFAULT_QAVG_ML_S * flowS, 9)
     const urine = ofKind(script, 'caption').find((c) => c.text.startsWith('Urination detected'))
-    expect(urine!.text).toBe('Urination detected, volume not measured')
-    expect(urine!.t1 - urine!.t0).toBeCloseTo(21.5, 9)
+    expect(urine!.text).toBe(CAPTION_STREAM_MODELED)
+    expect(urine!.text).toBe('Urination detected; volume and flow not measured, stream modeled')
+    expect([urine!.t0, urine!.t1]).toEqual([stream!.t0, stream!.t1])
+    expect(captionTexts(script)).not.toContain(CAPTION_VOLUME_NOT_MEASURED)
 
     const stools = ofKind(script, 'stool')
     expect(stools.map((s) => s.evacuationIndex)).toEqual([0, 1])
@@ -302,17 +322,41 @@ describe('urine', () => {
     expect(urine!.t1 - urine!.t0).toBeCloseTo(24, 9)
   })
 
-  it('a void without a volume yields a caption and a HUD item, and no urine event', () => {
-    const v = makeVoid({ volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false })
+  it('a void without a volume is drawn as a modeled stream with its caption and a text-only HUD volume', () => {
+    // Owner decision 2026-12-11: this used to compile to a caption only.
+    const v = makeVoid({ volumeMl: null, qAvgMlS: null, qMaxMlS: null, flowAvailable: false, activeS: null })
+    const script = compile(makeSession({ voids: [v] }), ctx)
+    const [stream] = ofKind(script, 'urine')
+    expect(ofKind(script, 'urine')).toHaveLength(1)
+    expect(stream).toMatchObject({ volumeMeasured: false, flowMeasured: false, avgFlowSource: 'default', peakFlowSource: 'modeled' })
+    expect(stream!.t1 - stream!.t0).toBeCloseTo(DEFAULT_MODELED_FLOW_TIME_S, 9)
+    expect(integrateCurve(stream!.curve)).toBeCloseTo(DEFAULT_QAVG_ML_S * DEFAULT_MODELED_FLOW_TIME_S, 6)
+    expect(captionTexts(script)).toContain(CAPTION_STREAM_MODELED)
+    expect(captionTexts(script)).not.toContain(CAPTION_VOLUME_NOT_MEASURED)
+    const item = script.hud.find((h) => h.id === M.urineVolume)
+    expect(item).toMatchObject({ value: 'not measured (stream modeled)', unit: '', kind: 'derived' })
+    // the modeled volume is never printed anywhere on the HUD
+    expect(script.hud.some((h) => h.value.includes(String(DEFAULT_QAVG_ML_S * DEFAULT_MODELED_FLOW_TIME_S)))).toBe(false)
+    expect(validateScript(script)).toEqual([])
+    // Zero volume is not a measured void either: it is drawn modeled too.
+    const zero = ofKind(compile(makeSession({ voids: [makeVoid({ volumeMl: 0 })] }), ctx), 'urine')
+    expect(zero).toHaveLength(1)
+    expect(zero[0]!.volumeMeasured).toBe(false)
+    // a measured void's event leaves the field out (absent means measured)
+    expect(ofKind(compile(makeSession({ voids: [makeVoid()] }), ctx), 'urine')[0]).not.toHaveProperty('volumeMeasured')
+  })
+
+  it('keeps the caption-only fallback for values no finite curve can carry', () => {
+    // a measured volume so small that its flow time underflows to 0
+    const v = makeVoid({ volumeMl: 1e-320, qAvgMlS: 1e300, qMaxMlS: 1e305, flowAvailable: true })
+    expect(planVoid(v).kind).toBe('unmeasured')
     const script = compile(makeSession({ voids: [v] }), ctx)
     expect(ofKind(script, 'urine')).toHaveLength(0)
     expect(captionTexts(script)).toContain('Urination detected, volume not measured')
     expect(captionTexts(script)).toContain(CAPTION_VOLUME_NOT_MEASURED)
-    const item = script.hud.find((h) => h.id === M.urineVolume)
-    expect(item).toMatchObject({ value: 'not measured', unit: '' })
+    expect(captionTexts(script)).not.toContain(CAPTION_STREAM_MODELED)
+    expect(script.hud.find((h) => h.id === M.urineVolume)).toMatchObject({ value: 'not measured', unit: '' })
     expect(validateScript(script)).toEqual([])
-    // Zero volume is not a measured void either.
-    expect(ofKind(compile(makeSession({ voids: [makeVoid({ volumeMl: 0 })] }), ctx), 'urine')).toHaveLength(0)
   })
 
   it('takes the colour from the void, or the default when there is none', () => {
@@ -786,12 +830,12 @@ describe('HUD', () => {
 
   it('windows each item to the event it describes', () => {
     const script = FIXTURE_SCRIPTS[1]!
-    // the urination has no volume (F1): its items window to its caption
-    const urine = ofKind(script, 'caption').find((c) => c.text.startsWith('Urination detected'))
+    // the urination has no volume (F1): its items window to its modeled stream
+    const [urine] = ofKind(script, 'urine')
     const stools = ofKind(script, 'stool')
     const [flush] = ofKind(script, 'flush')
     const byId = new Map(script.hud.map((h) => [h.id, h]))
-    expect(byId.get(M.urineVolume)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: 'not measured' })
+    expect(byId.get(M.urineVolume)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: 'not measured (stream modeled)' })
     expect(byId.get(M.urineActiveTime)).toMatchObject({ t0: urine!.t0, t1: urine!.t1, value: '21.5', kind: 'measured' })
     expect(byId.get(M.stoolBristol)).toMatchObject({ t0: stools[0]!.t0, t1: stools[1]!.t1 })
     expect(byId.get(M.stoolTpWads)).toMatchObject({ t0: stools[1]!.t1, t1: flush!.t })
