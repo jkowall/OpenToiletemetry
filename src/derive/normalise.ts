@@ -1,0 +1,608 @@
+/**
+ * Raw Throne session to DerivedSession. Tolerates garbage: wrong types, missing fields,
+ * unknown series and unparseable timestamps never throw; they become nulls with reasons.
+ * See docs/METRIC_SPEC.md, "Normalisation".
+ */
+import type {
+  DerivedSession,
+  MetricValue,
+  StoolRecord,
+  VoidRecord,
+} from '../contracts/derived.ts'
+import type { Settings } from '../contracts/settings.ts'
+import {
+  THRONE_SERIES as S,
+  type ThroneMetric,
+  type ThroneScores,
+  type ThroneSession,
+} from '../contracts/throne.ts'
+import { SESSION_METRICS } from './metrics/session.ts'
+import type { SessionFacts, SessionInput, VoidFacts, VoidInput } from './metrics/types.ts'
+import { VOID_METRICS } from './metrics/void.ts'
+import {
+  asBristol,
+  compareInstants,
+  elapsedSeconds,
+  finiteNumber,
+  habitCount,
+  habitSeconds,
+  instantGapExceeds,
+  isRecord,
+  normaliseHex,
+  parseBuoyancy,
+  parseInstant,
+  parseNumericSeriesWithReason,
+  parseSizeClass,
+  type Instant,
+} from './parse.ts'
+import { ExactSum } from './exact.ts'
+import { effectiveSettings, type EffectiveSettings } from './settings.ts'
+import { isInSleepWindow } from './sleep.ts'
+import { localDayOf, localHourOf } from './time.ts'
+import { absent, fact, missing, type Fact } from './values.ts'
+
+const LATE_UPDATE_MS = 3_600_000
+
+/** Where rows with an unparseable timestamp sort: before every real instant. */
+const UNTIMED: Instant = { ms: Number.NEGATIVE_INFINITY, sub: '' }
+
+interface Row {
+  series: string
+  timestamp: string
+  value: unknown
+  /** the row's instant at full wire precision; UNTIMED when unparseable so it sorts first */
+  at: Instant
+  index: number
+}
+
+/**
+ * Rows in (timestamp, original index) order. Timestamps are compared at full wire
+ * precision, so the array index decides only between genuinely equal instants.
+ */
+function byTimeThenIndex(a: Row, b: Row): number {
+  return compareInstants(a.at, b.at) || a.index - b.index
+}
+
+function rawValueString(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (v === undefined) return ''
+  return JSON.stringify(v) ?? ''
+}
+
+/** Rows grouped by series, sorted by (timestamp, index), plus the provenance copy. */
+class SeriesTable {
+  readonly bySeries = new Map<string, Row[]>()
+  /**
+   * Null-prototype record: series names come from the API, so a series called
+   * 'constructor', 'toString' or '__proto__' must become an ordinary own key.
+   */
+  readonly rawSeries: Record<string, ThroneMetric[]> = Object.create(null) as Record<string, ThroneMetric[]>
+
+  constructor(metrics: unknown) {
+    if (!Array.isArray(metrics)) return
+    metrics.forEach((m: unknown, index) => {
+      if (!isRecord(m) || typeof m.series !== 'string') return
+      const timestamp = typeof m.timestamp === 'string' ? m.timestamp : ''
+      const row: Row = {
+        series: m.series,
+        timestamp,
+        value: m.value,
+        at: parseInstant(timestamp) ?? UNTIMED,
+        index,
+      }
+      const list = this.bySeries.get(row.series)
+      if (list === undefined) this.bySeries.set(row.series, [row])
+      else list.push(row)
+      const raw = { series: row.series, timestamp, value: rawValueString(m.value) }
+      const rawList = Object.hasOwn(this.rawSeries, row.series) ? this.rawSeries[row.series] : undefined
+      if (rawList === undefined) this.rawSeries[row.series] = [raw]
+      else rawList.push(raw)
+    })
+    for (const list of this.bySeries.values()) list.sort(byTimeThenIndex)
+  }
+
+  rows(series: string): Row[] {
+    return this.bySeries.get(series) ?? []
+  }
+
+  has(series: string): boolean {
+    return this.bySeries.has(series)
+  }
+
+  /** The latest row of a series wins; its parsed numeric value or a reason. */
+  latestNumber(series: string): Fact<number> {
+    const rows = this.rows(series)
+    const last = rows[rows.length - 1]
+    if (last === undefined) return absent(`${series} not present`)
+    return numericFact(series, last.value)
+  }
+
+  latestRaw(series: string): Row | undefined {
+    const rows = this.rows(series)
+    return rows[rows.length - 1]
+  }
+}
+
+/** A parsed numeric series value as a fact, with the parse failure as its reason. */
+function numericFact(series: string, raw: unknown): Fact<number> {
+  const p = parseNumericSeriesWithReason(series, raw)
+  return p.value === null ? missing(`${series} ${p.reason}`) : fact(p.value, series)
+}
+
+/** First candidate with a value wins; otherwise the first candidate's reason. */
+function firstOf<T>(...candidates: Fact<T>[]): Fact<T> {
+  for (const c of candidates) if (c.value !== null) return c
+  const reasons = candidates.map((c) => c.reason).filter((r): r is string => r !== undefined)
+  return missing(reasons.join('; ') || 'not present')
+}
+
+function habitFact(
+  habits: Record<string, unknown> | undefined,
+  field: string,
+  parse: (raw: unknown) => number | null,
+): Fact<number> {
+  const raw = habits?.[field]
+  const src = `bathroomHabits.${field}`
+  if (raw === undefined || raw === null) return missing(`${src} not present`)
+  const v = parse(raw)
+  return v === null ? missing(`${src} value is not valid`) : fact(v, src)
+}
+
+type ScoreKey = keyof ThroneScores
+
+/**
+ * Documented range of each vendor score (contracts/throne.ts, ThroneScores). The
+ * hydration score has no documented scale, so any finite number passes.
+ */
+export const SCORE_RANGES: Readonly<Record<ScoreKey, { lo: number; hi: number; integer: boolean } | null>> = {
+  gutHealthScore: { lo: 0, hi: 100, integer: false },
+  bathroomHabitsScore: { lo: 1, hi: 4, integer: false },
+  bristolStoolScale: { lo: 1, hi: 7, integer: true },
+  hydrationScore: null,
+}
+
+const SCORE_KEYS = ['bathroomHabitsScore', 'bristolStoolScale', 'gutHealthScore', 'hydrationScore'] as const
+
+/** One score: a finite JSON number inside its documented range, or the reason it is not. */
+function validateScore(scores: Record<string, unknown>, key: ScoreKey): Fact<number> {
+  const raw = scores[key]
+  const src = `scores.${key}`
+  if (raw === undefined || raw === null) return missing(`${src} not present`)
+  const v = finiteNumber(raw)
+  if (v === null) return missing(`${src} is not a number`)
+  const range = SCORE_RANGES[key]
+  if (range === null) return fact(v, src)
+  if (v < range.lo || v > range.hi) {
+    return missing(`${src} is outside the documented range ${range.lo} to ${range.hi}`)
+  }
+  if (range.integer && !Number.isInteger(v)) {
+    return missing(`${src} is not a whole number ${range.lo} to ${range.hi}`)
+  }
+  return fact(v === 0 ? 0 : v, src)
+}
+
+/**
+ * Vendor scores, validated ONCE. `scores` is what the dataset stores (DerivedSession.scores,
+ * the score card): the validated value, or null when the wire value was unusable, so no
+ * consumer can render a number outside its documented scale. `facts` carry the reason
+ * and feed the score metrics, so the card and the metric can never disagree.
+ */
+function validateScores(raw: unknown): { scores: ThroneScores; facts: Record<ScoreKey, Fact<number>> } {
+  const rec = isRecord(raw) ? raw : {}
+  const scores: ThroneScores = {}
+  const facts = {} as Record<ScoreKey, Fact<number>>
+  for (const key of SCORE_KEYS) {
+    const f = validateScore(rec, key)
+    facts[key] = f
+    if (Object.hasOwn(rec, key)) scores[key] = f.value
+  }
+  return { scores, facts }
+}
+
+/** Null-prototype copy of the string-valued entries (keys come from the API). */
+function stringRecord(raw: unknown): Record<string, string> {
+  const out = Object.create(null) as Record<string, string>
+  if (!isRecord(raw)) return out
+  for (const [k, v] of Object.entries(raw)) if (typeof v === 'string') out[k] = v
+  return out
+}
+
+function classFact<T extends string>(
+  table: SeriesTable,
+  series: string,
+  parse: (raw: unknown) => T | null,
+): Fact<T> {
+  const last = table.latestRaw(series)
+  if (last === undefined) return missing(`${series} not present`)
+  const v = parse(last.value)
+  return v === null ? missing(`${series} value is not a recognised class`) : fact(v, series)
+}
+
+/**
+ * The chosen Bristol type: the validated numeric score, else the latest `user-input.bss`
+ * row, else the latest `bss` row. Series rows follow the count rule (a string of digits);
+ * a JSON number is accepted on the numeric score field only.
+ */
+function bristolFact(table: SeriesTable, fromScore: Fact<number>): Fact<number> {
+  const fromSeries = (series: string): Fact<number> => {
+    const last = table.latestRaw(series)
+    if (last === undefined) return missing(`${series} not present`)
+    const v = asBristol(last.value)
+    return v === null ? missing(`${series} is not a type 1 to 7`) : fact(v, series)
+  }
+  return firstOf(fromScore, fromSeries(S.userBss), fromSeries(S.bss))
+}
+
+/**
+ * Which input supplied the chosen Bristol type, read from the winning fact itself (never
+ * inferred by matching values: an older user row can share the value of a vendor score).
+ */
+function bristolSource(chosen: Fact<number>): StoolRecord['bristolSource'] {
+  if (chosen.value === null) return null
+  if (chosen.src === S.userBss) return 'user'
+  if (chosen.src === S.bss) return 'device'
+  return 'score'
+}
+
+const STOOL_SERIES: readonly string[] = [
+  S.bss,
+  S.userBss,
+  S.pooTimeToFirst,
+  S.pooBuoyancy,
+  S.pooDiameter,
+  S.pooVolume,
+  S.userPooSize,
+  S.userStoolFeatures,
+  S.userSymptoms,
+  S.activeTimePoo,
+  S.habitsTimeToFirst,
+  S.habitsEvacuations,
+  S.habitsActiveEvacuation,
+  S.habitsWrapUp,
+]
+
+/** One void as built from the rows: its record, its facts and its instant at full precision. */
+interface BuiltVoid {
+  record: Omit<VoidRecord, 'metrics'>
+  facts: VoidFacts
+  /** the instant of the urine.volume row; the session start when there is no usable row */
+  at: Instant
+}
+
+/** Per-void series matched one-to-one by rank with the urine.volume rows. */
+const PER_VOID = {
+  qAvgMlS: S.urineFlowAvg,
+  qMaxMlS: S.urineFlowMax,
+  activeS: S.activeTimePee,
+  osmolality: S.urineOsmolality,
+  colorHex: S.urineColor,
+} as const
+
+function buildVoidFacts(
+  table: SeriesTable,
+  sessionId: string,
+  start: Instant,
+  hasUrination: boolean,
+): BuiltVoid[] {
+  const volumeRows = table.rows(S.urineVolume)
+  const anyUrine = [...table.bySeries.keys()].some(
+    (s) => s.startsWith('urine.') || s === S.activeTimePee,
+  )
+  const count = volumeRows.length > 0 ? volumeRows.length : hasUrination || anyUrine ? 1 : 0
+  if (count === 0) return []
+
+  const matchedRow = (series: string, k: number): Row | Fact<never> => {
+    const rows = table.rows(series)
+    if (rows.length === 0) return missing<never>(`${series} not present`)
+    if (rows.length !== count) {
+      return missing<never>(`${rows.length} ${series} rows for ${count} voids: ambiguous, not matched`)
+    }
+    return rows[k] as Row
+  }
+  const isRow = (x: Row | Fact<never>): x is Row => 'index' in x
+  const numeric = (series: string, k: number): Fact<number> => {
+    const r = matchedRow(series, k)
+    return isRow(r) ? numericFact(series, r.value) : r
+  }
+  const colour = (series: string, k: number): Fact<string> => {
+    const r = matchedRow(series, k)
+    if (!isRow(r)) return r
+    const v = normaliseHex(r.value)
+    return v === null ? missing(`${series} value is not valid`) : fact(v, series)
+  }
+
+  const out: BuiltVoid[] = []
+  for (let k = 0; k < count; k++) {
+    const volRow = volumeRows[k]
+    let volume: Fact<number>
+    let t: string | null = null
+    let at = start
+    if (volRow === undefined) {
+      volume = missing(`${S.urineVolume} not present`)
+    } else {
+      volume = numericFact(S.urineVolume, volRow.value)
+      // "differs from the session start" is decided at full wire precision; the emitted
+      // string keeps the fixed millisecond form every other timestamp in the dataset has
+      if (Number.isFinite(volRow.at.ms) && compareInstants(volRow.at, start) !== 0) {
+        t = new Date(volRow.at.ms).toISOString()
+        at = volRow.at
+      }
+    }
+    const facts: VoidFacts = {
+      volumeMl: volume,
+      qAvgMlS: numeric(PER_VOID.qAvgMlS, k),
+      qMaxMlS: numeric(PER_VOID.qMaxMlS, k),
+      activeS: numeric(PER_VOID.activeS, k),
+      osmolality: numeric(PER_VOID.osmolality, k),
+      colorHex: colour(PER_VOID.colorHex, k),
+    }
+    const qAvg = facts.qAvgMlS.value
+    const qMax = facts.qMaxMlS.value
+    out.push({
+      record: {
+        key: `${sessionId}#v${k}`,
+        index: k,
+        t,
+        volumeMl: facts.volumeMl.value,
+        qAvgMlS: qAvg,
+        qMaxMlS: qMax,
+        activeS: facts.activeS.value,
+        osmolality: facts.osmolality.value,
+        colorHex: facts.colorHex.value,
+        flowAvailable: qAvg !== null && qMax !== null && qAvg > 0 && qMax > 0 && qAvg <= qMax,
+      },
+      facts,
+      at,
+    })
+  }
+  return out
+}
+
+/** Evaluate a list of entries into a keyed metrics record, in registry order. */
+export function evaluateAll<I>(
+  entries: ReadonlyArray<{ def: { id: string }; evaluate: (i: I) => MetricValue }>,
+  input: I,
+): Record<string, MetricValue> {
+  const out: Record<string, MetricValue> = {}
+  for (const e of entries) out[e.def.id] = e.evaluate(input)
+  return out
+}
+
+/** Internal result: the session plus the facts derive needs for context metrics. */
+export interface NormalisedSession {
+  session: DerivedSession
+  facts: SessionFacts
+  voidInputs: VoidInput[]
+  startMs: number
+  /** the start at full wire precision (startMs plus the digits below the millisecond) */
+  start: Instant
+  /**
+   * The instant of each void at full wire precision, aligned with session.voids: the
+   * urine.volume row, else the session start. The day builder measures coverage gaps and
+   * void intervals on these, not on the millisecond strings the dataset emits.
+   */
+  voidInstants: Instant[]
+  updatedMs: number | null
+}
+
+/** Why a raw record did not become a session. */
+export type DropReason = 'not-a-session' | 'excluded' | 'deleted' | 'unparseable-start'
+
+export type NormaliseOutcome =
+  | { session: NormalisedSession; dropped?: undefined }
+  | { session: null; dropped: DropReason }
+
+/**
+ * true when `updated` is more than one hour after `created`, compared at full wire
+ * precision: exactly one hour is not late, one hour and a microsecond is.
+ */
+function isLateUpdate(created: Instant | null, updated: Instant | null): boolean {
+  if (created === null || updated === null) return false
+  return instantGapExceeds(updated, created, LATE_UPDATE_MS)
+}
+
+/**
+ * Normalise one raw session with already-effective settings, or say why it was left out:
+ * not a record with an id, excluded, deleted, or an unparseable startTime.
+ */
+export function normaliseOutcome(raw: unknown, settings: EffectiveSettings): NormaliseOutcome {
+  if (!isRecord(raw)) return { session: null, dropped: 'not-a-session' }
+  const id = raw.id
+  if (typeof id !== 'string' || id === '') return { session: null, dropped: 'not-a-session' }
+  if (settings.excludedSessionIds.includes(id)) return { session: null, dropped: 'excluded' }
+  if (typeof raw.deletedAt === 'string' && raw.deletedAt !== '') return { session: null, dropped: 'deleted' }
+  const start = parseInstant(raw.startTime)
+  if (start === null) return { session: null, dropped: 'unparseable-start' }
+  const startMs = start.ms
+
+  const tz = settings.timezone
+  const end = parseInstant(raw.endTime)
+  const endUsable = end !== null && compareInstants(end, start) >= 0
+  const created = parseInstant(raw.created)
+  const updated = parseInstant(raw.updated)
+  const updatedMs = updated === null ? null : updated.ms
+
+  const table = new SeriesTable(raw.metrics)
+  const habits = isRecord(raw.bathroomHabits) ? raw.bathroomHabits : undefined
+  const { scores, facts: scoreFacts } = validateScores(raw.scores)
+  const hasStool = raw.hasStool === true
+  const hasUrination = raw.hasUrination === true
+
+  // the exact difference of the two timestamps, converted to seconds and rounded once
+  const elapsed = end !== null && endUsable ? elapsedSeconds(end, start) : null
+  const timestampDurationS: Fact<number> =
+    end === null
+      ? missing('endTime missing or unparseable')
+      : elapsed === null
+        ? missing('endTime is before startTime')
+        : elapsed.value === null
+          ? missing(`endTime minus startTime: ${elapsed.reason}`)
+          : fact(elapsed.value, 'endTime-startTime')
+
+  // voids first: the urination active time of the visit is the sum over its voids
+  const voidFacts = buildVoidFacts(table, id, start, hasUrination)
+
+  const facts: SessionFacts = {
+    totalSessionS: firstOf(
+      habitFact(habits, 'totalSessionTimeS', habitSeconds),
+      table.latestNumber(S.habitsTotalSessionTime),
+    ),
+    timestampDurationS,
+    gutHealth: scoreFacts.gutHealthScore,
+    hydration: scoreFacts.hydrationScore,
+    bathroomHabits: scoreFacts.bathroomHabitsScore,
+    bristol: bristolFact(table, scoreFacts.bristolStoolScale),
+    buoyancy: classFact(table, S.pooBuoyancy, parseBuoyancy),
+    diameter: classFact(table, S.pooDiameter, parseSizeClass),
+    volume: classFact(table, S.pooVolume, parseSizeClass),
+    timeToFirstS: firstOf(
+      habitFact(habits, 'timeToFirstEvacuationS', habitSeconds),
+      table.latestNumber(S.habitsTimeToFirst),
+      table.latestNumber(S.pooTimeToFirst),
+    ),
+    activeEvacuationS: firstOf(
+      habitFact(habits, 'activeEvacuationTimeS', habitSeconds),
+      table.latestNumber(S.habitsActiveEvacuation),
+    ),
+    wrapUpS: firstOf(habitFact(habits, 'wrapUpTimeS', habitSeconds), table.latestNumber(S.habitsWrapUp)),
+    evacuations: firstOf(
+      habitFact(habits, 'numberOfEvacuations', habitCount),
+      table.latestNumber(S.habitsEvacuations),
+    ),
+    tpWads: firstOf(habitFact(habits, 'totalTpWads', habitCount), table.latestNumber(S.habitsTpWads)),
+    activePooS: table.latestNumber(S.activeTimePoo),
+    activeTotalS: table.latestNumber(S.activeTimeTotal),
+    activePeeSumS: peeActiveSum(table, voidFacts.length),
+  }
+
+  // The StoolRecord exists whenever the session carries any stool input (contract). Whether
+  // the session COUNTS as a stool is decided by the single presence rule, isStoolSession.
+  const hasStoolData =
+    hasStool ||
+    facts.bristol.value !== null ||
+    STOOL_SERIES.some((s) => table.has(s)) ||
+    (habits !== undefined &&
+      ['timeToFirstEvacuationS', 'activeEvacuationTimeS', 'wrapUpTimeS', 'numberOfEvacuations'].some(
+        (k) => habits[k] !== undefined && habits[k] !== null,
+      ))
+
+  const stool: StoolRecord | null = hasStoolData
+    ? {
+        bristol: facts.bristol.value,
+        bristolSource: bristolSource(facts.bristol),
+        buoyancy: facts.buoyancy.value,
+        diameter: facts.diameter.value,
+        volume: facts.volume.value,
+        activeS: facts.activePooS.value,
+        evacuations: facts.evacuations.value,
+        timeToFirstS: facts.timeToFirstS.value,
+        activeEvacuationS: facts.activeEvacuationS.value,
+        wrapUpS: facts.wrapUpS.value,
+        tpWads: facts.tpWads.value,
+        userFeatures: textRows(table, S.userStoolFeatures),
+        userSymptoms: textRows(table, S.userSymptoms),
+      }
+    : null
+
+  const localHour = localHourOf(startMs, tz)
+  // THE sleep-membership rule (sleep.ts), the same one the awake interval of the coverage
+  // predicate is built from, so the two can never disagree about an instant
+  const night = isInSleepWindow(startMs, settings)
+
+  const voidInputs: VoidInput[] = voidFacts.map((v) => ({
+    record: v.record,
+    facts: v.facts,
+    bodyMassKg: settings.bodyMassKg,
+    fit: undefined,
+  }))
+  const voids: VoidRecord[] = voidInputs.map((vi) => ({
+    ...vi.record,
+    metrics: evaluateAll(VOID_METRICS, vi),
+  }))
+
+  const startIso = new Date(startMs).toISOString()
+  const session: DerivedSession = {
+    id,
+    start: startIso,
+    // an unusable end repeats the start; durationS (null) is what says the end is unknown
+    end: endUsable ? new Date(end.ms).toISOString() : startIso,
+    localDay: localDayOf(startMs, tz),
+    localHour,
+    durationS: timestampDurationS.value,
+    totalSessionS: facts.totalSessionS.value,
+    type: typeof raw.type === 'string' ? raw.type : 'unknown',
+    hasStool,
+    hasUrination,
+    tags: Array.isArray(raw.tags) ? raw.tags.filter((t): t is string => typeof t === 'string') : [],
+    night,
+    voids,
+    stool,
+    scores,
+    insights: stringRecord(raw.insights),
+    metrics: {},
+    lateUpdate: isLateUpdate(created, updated),
+    updated: updatedMs !== null ? new Date(updatedMs).toISOString() : typeof raw.updated === 'string' ? raw.updated : '',
+    rawSeries: table.rawSeries,
+  }
+  const input: SessionInput = { session, facts, history: undefined }
+  session.metrics = evaluateAll(SESSION_METRICS, input)
+  return {
+    session: { session, facts, voidInputs, startMs, start, voidInstants: voidFacts.map((v) => v.at), updatedMs },
+  }
+}
+
+/**
+ * Normalise one raw session with already-effective settings. Returns null for sessions
+ * that are excluded, deleted, or unusable (no id or an unparseable startTime).
+ */
+export function normaliseWithFacts(raw: unknown, settings: EffectiveSettings): NormalisedSession | null {
+  return normaliseOutcome(raw, settings).session
+}
+
+/**
+ * Urination active time of the visit: the sum of the voids' active times, for the dwell
+ * ratio. It exists only when EVERY void has its own valid `active-time.pee` row, which is
+ * exactly when the rows match the voids one-to-one by rank (VOID CONSTRUCTION):
+ *  - every row must be valid: a sum that skipped an invalid row would be incomplete;
+ *  - the number of rows must equal the number of voids. With fewer rows the active time
+ *    of a void is unknown (it would count as 0); with more rows the rows cannot be matched
+ *    to the voids, and each void's own active time is null for the same reason.
+ * The valid rows are added exactly and the sum is rounded once.
+ */
+function peeActiveSum(table: SeriesTable, voidCount: number): Fact<number> {
+  const series = S.activeTimePee
+  const rows = table.rows(series)
+  if (rows.length === 0) return absent(`${series} not present`)
+  const sum = new ExactSum()
+  let invalid = 0
+  for (const r of rows) {
+    const v = parseNumericSeriesWithReason(series, r.value).value
+    if (v === null) invalid++
+    else sum.add(v)
+  }
+  if (invalid > 0) return missing(`${invalid} of ${rows.length} ${series} rows are not valid, so their sum is incomplete`)
+  if (rows.length !== voidCount) {
+    return missing(
+      rows.length < voidCount
+        ? `${rows.length} ${series} rows for ${voidCount} voids: the active time of ${voidCount - rows.length} of the voids is unknown, so the sum is incomplete`
+        : `${rows.length} ${series} rows for ${voidCount} voids: ambiguous, not matched`,
+    )
+  }
+  const total = sum.value
+  if (!Number.isFinite(total)) return missing(`the sum of the ${series} rows is not a finite number`)
+  return fact(total, series)
+}
+
+function textRows(table: SeriesTable, series: string): string[] {
+  const raw = Object.hasOwn(table.rawSeries, series) ? table.rawSeries[series] : undefined
+  return raw === undefined ? [] : raw.map((r) => r.value)
+}
+
+/**
+ * Public entry point: normalise one raw session. Context-dependent metrics (the personal
+ * fit residual, robust z, wipe index) are null with a reason here; derive fills them.
+ * Returns null for excluded, deleted or unusable (no id / unparseable startTime) sessions.
+ */
+export function normaliseSession(raw: ThroneSession, settings: Settings): DerivedSession | null {
+  return normaliseWithFacts(raw, effectiveSettings(settings))?.session ?? null
+}

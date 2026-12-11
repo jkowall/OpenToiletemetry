@@ -1,0 +1,204 @@
+/**
+ * CONTRACT: Throne Personal API v1.0 wire types.
+ * Source: https://api.thronescience.com/personal/v1/docs (OpenAPI 3.0.3, read 2026-12-09).
+ *
+ * Everything optional/nullable here really can be missing: the API omits scores,
+ * insights and metrics that were not produced. Parsers must tolerate unknown keys,
+ * unknown series and unknown enum values (the API is days old and will grow).
+ */
+
+export const THRONE_API_ORIGIN = 'https://api.thronescience.com'
+export const THRONE_API_PREFIX = '/personal/v1'
+
+/** Known values today. Treat any other string as an unknown type, never throw. */
+export type ThroneSessionType = 'THRONE_DEVICE' | 'APP_IMAGE' | 'MANUAL'
+
+export interface ThroneMe {
+  id: string
+  firstName?: string
+  lastName?: string
+  created?: string
+}
+
+export interface ThroneScores {
+  /** 1 poor .. 4 excellent */
+  bathroomHabitsScore?: number | null
+  /** 1..7. The user's own entry takes precedence over the device estimate. */
+  bristolStoolScale?: number | null
+  /** 0..100 */
+  gutHealthScore?: number | null
+  /** Higher is better hydrated. Scale undocumented. */
+  hydrationScore?: number | null
+}
+
+export interface ThroneSessionSummary {
+  id: string
+  /**
+   * Owner of the record. Sync stores a session only when this is a string equal to the
+   * account id from /me: a detail whose userId is missing or not a string is an invalid
+   * response, never a session of unknown ownership.
+   */
+  userId: string
+  /** RFC 3339, UTC */
+  startTime: string
+  endTime: string
+  created: string
+  /** Changes when Throne recomputes scores. Present on list and detail responses. */
+  updated: string
+  status: string
+  type: ThroneSessionType | string
+  hasStool: boolean
+  hasUrination: boolean
+  scores?: ThroneScores
+}
+
+/** One measurement. `value` is ALWAYS a string; numbers are decimal strings. */
+export interface ThroneMetric {
+  series: string
+  timestamp: string
+  value: string
+}
+
+export interface ThroneBathroomHabits {
+  /** seconds, first bowel movement to last */
+  activeEvacuationTimeS?: number | null
+  /** whole number sent as a string (int64) */
+  numberOfEvacuations?: string | null
+  score?: number | null
+  /** seconds from visit start to first bowel movement */
+  timeToFirstEvacuationS?: number | null
+  totalSessionTimeS?: number | null
+  /** whole number sent as a string (int64) */
+  totalTpWads?: string | null
+  /** seconds after the last bowel movement until the visit ended */
+  wrapUpTimeS?: number | null
+}
+
+export interface ThroneSession extends ThroneSessionSummary {
+  tags?: string[]
+  bathroomHabits?: ThroneBathroomHabits
+  /** keyed: title, subtitle, gut_health, bathroom_habits, hydration, flow_rate */
+  insights?: Record<string, string>
+  metrics?: ThroneMetric[]
+  deletedAt?: string | null
+}
+
+export interface ThroneSessionList {
+  sessions?: ThroneSessionSummary[]
+  /** empty or absent on the last page */
+  nextPageToken?: string
+}
+
+export interface ThroneErrorBody {
+  error?: { code?: string; message?: string }
+}
+
+/**
+ * Documented metric series. IMPORTANT UNKNOWN: whether a series can appear more
+ * than once per session (for example one urine.volume per void). All code must
+ * handle 0, 1 or many rows per series.
+ *
+ * Units: active-time.* are MICROSECONDS; bathroom-habits.*-s are SECONDS.
+ */
+export const THRONE_SERIES = {
+  gutHealthScore: 'gut-health.score',
+  hydration: 'hydration',
+  bss: 'bss',
+  userBss: 'user-input.bss',
+  pooTimeToFirst: 'poo.time-to-first-evacuation',
+  pooBuoyancy: 'poo.buoyancy',
+  pooDiameter: 'poo.diameter',
+  pooVolume: 'poo.volume',
+  urineVolume: 'urine.volume',
+  urineFlowAvg: 'urine.flow.avg',
+  urineFlowMax: 'urine.flow.max',
+  urineOsmolality: 'urine.osmolality.max-estimate',
+  urineColor: 'urine.color.avg',
+  userPooSize: 'user-input.poo-size',
+  userStoolFeatures: 'user-input.stool-features',
+  userSymptoms: 'user-input.symptoms',
+  activeTimePee: 'active-time.pee',
+  activeTimePoo: 'active-time.poo',
+  activeTimeTotal: 'active-time.total',
+  habitsScore: 'bathroom-habits.score',
+  habitsTotalSessionTime: 'bathroom-habits.total-session-time-s',
+  habitsTimeToFirst: 'bathroom-habits.time-to-first-evacuation-s',
+  habitsEvacuations: 'bathroom-habits.total-number-evacuations',
+  habitsActiveEvacuation: 'bathroom-habits.active-evacuation-time-s',
+  habitsWrapUp: 'bathroom-habits.wrapup-time-s',
+  habitsTpWads: 'bathroom-habits.total-number-tp-wads',
+} as const
+
+export const DOCUMENTED_SERIES: readonly string[] = Object.values(THRONE_SERIES)
+
+/**
+ * How each consumed series is parsed. Anything that fails its rule becomes null in the
+ * normalised record (the raw row is still kept in DerivedSession.rawSeries).
+ *
+ *  decimal : trimmed string matching DECIMAL_RE and finite. '' is null, never 0.
+ *  count   : trimmed string matching /^\d+$/ and <= Number.MAX_SAFE_INTEGER.
+ *  micros  : decimal, MICROSECONDS, divide by 1e6 for seconds. Negative is null.
+ *  seconds : decimal, SECONDS. Negative is null.
+ *  class   : lowercase trimmed token (see METRIC_SPEC for accepted values).
+ *  hex     : colour, see METRIC_SPEC.
+ *  text    : passed through untouched.
+ *
+ * Source precedence for timing quantities: the `bathroomHabits` object, then the
+ * matching `bathroom-habits.*` series, then (time to first only) `poo.time-to-first-evacuation`.
+ */
+export type SeriesParse = 'decimal' | 'count' | 'micros' | 'seconds' | 'class' | 'hex' | 'text'
+
+export const DECIMAL_RE = /^-?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/
+
+export const SERIES_PARSE: Readonly<Record<string, SeriesParse>> = {
+  'gut-health.score': 'decimal',
+  hydration: 'decimal',
+  bss: 'count',
+  'user-input.bss': 'count',
+  'poo.time-to-first-evacuation': 'seconds',
+  'poo.buoyancy': 'class',
+  'poo.diameter': 'class',
+  'poo.volume': 'class',
+  'urine.volume': 'decimal',
+  'urine.flow.avg': 'decimal',
+  'urine.flow.max': 'decimal',
+  'urine.osmolality.max-estimate': 'decimal',
+  'urine.color.avg': 'hex',
+  'user-input.poo-size': 'text',
+  'user-input.stool-features': 'text',
+  'user-input.symptoms': 'text',
+  'active-time.pee': 'micros',
+  'active-time.poo': 'micros',
+  'active-time.total': 'micros',
+  'bathroom-habits.score': 'decimal',
+  'bathroom-habits.total-session-time-s': 'seconds',
+  'bathroom-habits.time-to-first-evacuation-s': 'seconds',
+  'bathroom-habits.total-number-evacuations': 'count',
+  'bathroom-habits.active-evacuation-time-s': 'seconds',
+  'bathroom-habits.wrapup-time-s': 'seconds',
+  'bathroom-habits.total-number-tp-wads': 'count',
+}
+
+/**
+ * Token detection and redaction. Deliberately functions, not an exported /g regex:
+ * a shared global regex is stateful (lastIndex) and `.test()` would miss every second
+ * match. Never log a match.
+ */
+/**
+ * `thr_pat_` followed by any run of characters that are not whitespace and not a quote.
+ * Deliberately wider than the documented token alphabet: a token is a secret whatever
+ * characters it turns out to contain, so the tail must never survive redaction. The
+ * marker itself is matched first, which makes redaction idempotent.
+ */
+const TOKEN_REDACT_SOURCE = 'thr_pat_(?:\\[REDACTED\\]|[^\\s"\'`]+)'
+const TOKEN_DETECT_SOURCE = 'thr_pat_(?!\\[REDACTED\\])[^\\s"\'`]+'
+
+export const REDACTED_THRONE_TOKEN = 'thr_pat_[REDACTED]'
+
+export function containsThroneToken(text: string): boolean {
+  return new RegExp(TOKEN_DETECT_SOURCE).test(text)
+}
+
+export function redactThroneTokens(text: string): string {
+  return text.replace(new RegExp(TOKEN_REDACT_SOURCE, 'g'), REDACTED_THRONE_TOKEN)
+}

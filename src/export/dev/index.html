@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>OpenToiletemetry export dev page</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 16px; background: #e9edf2; }
+      canvas { max-width: 480px; background: #fff; display: block; margin-bottom: 8px; }
+      pre { background: #fff; padding: 8px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" width="960" height="540"></canvas>
+    <button id="run">Export mp4, webm, gif, png (2 s)</button>
+    <pre id="log"></pre>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

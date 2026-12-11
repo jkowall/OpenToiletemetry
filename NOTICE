@@ -1,0 +1,61 @@
+OpenToiletemetry
+Copyright 2026 The OpenToiletemetry contributors
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This project is an unofficial client for the Throne Personal API.
+Unofficial. Not affiliated with or endorsed by Throne Science, OpenTelemetry, the CNCF or the Linux Foundation.
+
+Third-party software
+--------------------
+Direct runtime dependencies (package.json "dependencies"), with the licence each
+declares in its own package.json:
+
+- @modelcontextprotocol/sdk (MIT)
+- @observablehq/plot (ISC)
+- @opentelemetry/semantic-conventions (Apache-2.0)
+- gifenc (MIT)
+- mediabunny (MPL-2.0)
+- saxes (ISC)
+- three (MIT)
+- yauzl (MIT)
+- zod (MIT)
+
+None of them distributes a NOTICE file that must be reproduced here. The full
+runtime dependency tree (direct and transitive, as recorded in
+package-lock.json) is licensed under MIT, ISC, BSD-2-Clause, BSD-3-Clause,
+Apache-2.0, MPL-2.0 and Unlicense terms. Most packages ship their licence text
+in their npm distribution; saxes does not, and its ISC licence is the one
+declared in its package.json.
+
+mediabunny (MPL-2.0) is a direct dependency, used for in-browser video export.
+It is file-level copyleft: it is used unmodified, and its source is available
+from https://mediabunny.dev/.
+
+three (MIT) is used by the 3D frontend under web/.
+
+gifenc (MIT) contains a colour quantizer (src/pnnquant2.js, used for GIF
+export) that its own header says is modified from PnnQuant.js,
+https://github.com/mcychan/PnnQuant.js, and that carries these notices:
+
+  Copyright (C) 2004-2019 Mark Tyler and Dmitry Groshev
+  Copyright (c) 2018-2021 Miller Cy Chan
+
+gifenc's licence file names only gifenc's author and states no separate
+licence for this code. PnnQuant.js is licensed under the Mozilla Public
+License 2.0 (MPL-2.0): its repository carries an MPL-2.0 LICENSE file today,
+and the Internet Archive capture of the repository page of 6 November 2020
+already shows MPL-2.0. Its repository history was restarted in July 2023, so
+the exact revision gifenc copied (its header reads 2018-2021) cannot be
+compared with it. This file is therefore treated as MPL-2.0 code. It is used
+unmodified; its Source Code Form is src/pnnquant2.js in the gifenc npm
+package, https://www.npmjs.com/package/gifenc. The MPL-2.0 text is at
+https://mozilla.org/MPL/2.0/ and in scripts/licenses/MPL-2.0.txt. Both
+browser builds repeat these notices, with the full MPL-2.0 text, in their
+THIRD_PARTY_NOTICES.txt.
+
+The dashboard builds (dist/web and the Pages demo) also contain small
+runtime helpers that the bundler injects into the output: the module runtime
+of rolldown and the preload helper and modulepreload polyfill of vite. Both
+packages are MIT licensed (Copyright (c) VoidZero Inc. and contributors), and
+each build's THIRD_PARTY_NOTICES.txt carries their full licence text.

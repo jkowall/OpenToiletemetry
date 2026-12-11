@@ -1,0 +1,338 @@
+/**
+ * CONTRACT: output of the derive stage. One JSON file (derived/derived.json) that the
+ * UI, the flush-script compiler, the MCP server and the OTLP exporter all read.
+ * Metric ids are in metric-ids.ts; definitions in docs/METRIC_SPEC.md.
+ *
+ * Honesty rules (enforced by the registry, relied on by every consumer):
+ *  - kind 'measured' : a Throne value, passed through (unit-normalised only).
+ *  - kind 'derived'  : arithmetic on measured values. May be trended.
+ *  - kind 'modeled'  : depends on assumed constants or literature models. NEVER trended;
+ *                      shown per session only, always labelled, always with a lo/hi band.
+ *  - A metric whose guard fails is { v: null, reason } and is never guessed.
+ *
+ * derived.json must be valid JSON: no NaN/Infinity anywhere (use null + reason).
+ */
+import type { ThroneMetric, ThroneScores, ThroneSession } from './throne.ts'
+import type { DatasetSettings, Settings } from './settings.ts'
+
+export type MetricKind = 'measured' | 'derived' | 'modeled'
+export type MetricScope = 'void' | 'session' | 'day' | 'lifetime'
+
+/** One registry entry. The registry generates docs/METRICS.md and all UI badges. */
+export interface MetricDef {
+  /** one of ALL_METRIC_IDS */
+  id: string
+  label: string
+  /**
+   * UCUM unit; '1' for dimensionless. Counts carry the annotation of what is counted
+   * ('{session}', '{void}', '{evacuation}', '{wad}'); categories carry '{class}' or '{type}'.
+   * A consumer shows no display unit for any curly-brace annotation.
+   */
+  unit: string
+  /** default kind; an individual MetricValue may override it (see MetricValue.kind) */
+  kind: MetricKind
+  scope: MetricScope
+  /** 'number' values chart; 'class' values are category strings */
+  valueType: 'number' | 'class'
+  /** Only numeric 'measured' and 'derived' metrics may be trendable. */
+  trendable: boolean
+  description: string
+  /** Human-readable formula, LaTeX allowed between $...$. */
+  formula: string
+  /** Throne series or other metric ids this depends on. */
+  inputs: string[]
+  /** Plain-language condition under which the value is produced. */
+  guard: string
+  citation?: { text: string; url?: string }
+}
+
+export interface MetricValue {
+  /** null means unavailable; `reason` is then REQUIRED. */
+  v: number | string | null
+  /** Range band. lo and hi are always given together, with lo <= hi. */
+  lo?: number
+  hi?: number
+  /** Required when v is null: which guard failed or which input was missing. */
+  reason?: string
+  /**
+   * Effective kind for THIS value when it differs from MetricDef.kind, for metrics with
+   * more than one production path (e.g. session.duration is 'measured' from the vendor
+   * field but 'derived' when computed as end minus start).
+   */
+  kind?: MetricKind
+  /** Which input produced the value: a Throne series or field name, e.g. 'bathroomHabits.totalSessionTimeS'. */
+  src?: string
+}
+
+export type SizeClass = 'small' | 'medium' | 'large'
+export type Buoyancy = 'sinking' | 'floating' | 'mixed'
+
+/**
+ * One urination event.
+ *
+ * VOID CONSTRUCTION (normative):
+ *  - Let V = the urine.volume rows sorted by (timestamp, original array index).
+ *  - |V| >= 1: one VoidRecord per row, index i = position in that order.
+ *  - |V| == 0 and (hasUrination or any urine.* / active-time.pee row exists): exactly one
+ *    VoidRecord with volumeMl null.
+ *  - Every other per-void series (urine.flow.avg, urine.flow.max, osmolality, colour,
+ *    active-time.pee) is matched ONE-TO-ONE BY RANK: if it has exactly |V| rows (or
+ *    exactly 1 row when there is exactly 1 void), the k-th row in (timestamp, index) order
+ *    belongs to the k-th void. Any other count is ambiguous: that field is null on every
+ *    void of the session. A row is never shared between voids. Raw rows stay in rawSeries.
+ */
+export interface VoidRecord {
+  /** stable key: `${sessionId}#v${index}` */
+  key: string
+  index: number
+  /** timestamp of the urine.volume row when it differs from the session start, else null */
+  t: string | null
+  volumeMl: number | null
+  qAvgMlS: number | null
+  qMaxMlS: number | null
+  /** active-time.pee converted from microseconds to seconds */
+  activeS: number | null
+  /** Throne's optical estimate; unit as delivered (believed mOsm/kg, unverified) */
+  osmolality: number | null
+  /** normalised '#rrggbb' lowercase, or null */
+  colorHex: string | null
+  /** true when qAvgMlS > 0, qMaxMlS > 0 and qAvgMlS <= qMaxMlS */
+  flowAvailable: boolean
+  /** void-scope metric values keyed by metric id */
+  metrics: Record<string, MetricValue>
+}
+
+/**
+ * Stool summary for a session. When a stool series repeats within a session, the row
+ * with the latest (timestamp, index) wins; all rows stay in rawSeries.
+ */
+export interface StoolRecord {
+  /** scores.bristolStoolScale, else user-input.bss, else bss */
+  bristol: number | null
+  /**
+   * The input that supplied `bristol` (the same field as the stool.bristol MetricValue.src):
+   * 'user'   : the latest user-input.bss row, a type the user entered in the app
+   * 'device' : the latest bss row, the device's own observation
+   * 'score'  : scores.bristolStoolScale, the vendor's scored value (its origin is not published)
+   * null     : bristol is null
+   */
+  bristolSource: 'user' | 'device' | 'score' | null
+  buoyancy: Buoyancy | null
+  diameter: SizeClass | null
+  volume: SizeClass | null
+  /** active-time.poo converted to seconds */
+  activeS: number | null
+  evacuations: number | null
+  timeToFirstS: number | null
+  /** first to last movement */
+  activeEvacuationS: number | null
+  wrapUpS: number | null
+  tpWads: number | null
+  /** raw user entries, one string per row, untouched (may be JSON or free text) */
+  userFeatures: string[]
+  userSymptoms: string[]
+}
+
+export interface DerivedSession {
+  id: string
+  /** RFC 3339 UTC */
+  start: string
+  end: string
+  /** local calendar day OF THE START in the dataset timezone, 'YYYY-MM-DD' */
+  localDay: string
+  /** local clock time of the start as fractional hours, 0 <= h < 24 */
+  localHour: number
+  /**
+   * End minus start in seconds, always from the two timestamps. null when the end time is
+   * missing or unusable: a missing duration is never reported as 0. Consumers that sum
+   * durations must treat a null as "unknown" and mark the total incomplete.
+   */
+  durationS: number | null
+  /** bathroomHabits.totalSessionTimeS (or its series) when the vendor produced it, else null */
+  totalSessionS: number | null
+  type: string
+  hasStool: boolean
+  hasUrination: boolean
+  tags: string[]
+  /** true when the local start time is inside the sleep window */
+  night: boolean
+  voids: VoidRecord[]
+  /** non-null when hasStool is true or any stool series exists */
+  stool: StoolRecord | null
+  scores: ThroneScores
+  insights: Record<string, string>
+  /** session-scope metric values keyed by metric id */
+  metrics: Record<string, MetricValue>
+  /**
+   * HEURISTIC: `updated` is more than 1 hour after `created`. It says the record changed
+   * late (probably a score recompute); it does not say which fields changed.
+   */
+  lateUpdate: boolean
+  updated: string
+  /** every raw metric row grouped by series, in original order, for the provenance drawer */
+  rawSeries: Record<string, ThroneMetric[]>
+}
+
+export interface DerivedDay {
+  /** 'YYYY-MM-DD' local */
+  day: string
+  sessionCount: number
+  voidCount: number
+  stoolCount: number
+  /** exact predicate in docs/METRIC_SPEC.md ("Coverage") */
+  coverageOk: boolean
+  /**
+   * The day has no sessions and sits in a run of 2 or more consecutive empty days.
+   * An observed gap (often travel); never presented as an anomaly, never as proof of absence.
+   */
+  inGap: boolean
+  /** day-scope metric values keyed by metric id */
+  metrics: Record<string, MetricValue>
+}
+
+/**
+ * Rolling robust baseline for one trendable metric on one day.
+ * Window: the 28 local days BEFORE `day` (the day itself is excluded).
+ * One value per day (the day-scope value, or the daily median of void/session values),
+ * so every day weighs the same. `n` is the number of days in the window with a value.
+ * median and mad are null when n < 7.
+ */
+export interface BaselinePoint {
+  day: string
+  /** that day's own value (null when the day has none) */
+  value: number | null
+  median: number | null
+  mad: number | null
+  n: number
+}
+
+/**
+ * Personal volume-corrected peak flow: OLS of sqrt(Qmax) on sqrt(V) (adapted from Bray et al. 2016: free intercept, no origin
+ * observation, project eligibility cutoff) over
+ * eligible voids (flowAvailable and volume >= MIN_VALID_VOID_ML).
+ * Produced only with n >= MIN_VOIDS_FOR_FIT, all inputs finite and non-zero variance
+ * in sqrt(V); otherwise the dataset's qmaxFit is null.
+ */
+export interface QmaxFit {
+  n: number
+  b0: number
+  b1: number
+  /** residual standard deviation in sqrt(mL/s) */
+  residualSd: number
+  /**
+   * (b1*sqrt(300)+b0)^2: the square-root-scale fit squared back to mL/s, which is near the
+   * median peak flow at 300 mL and is NOT the arithmetic mean. lo/hi are the 95% confidence
+   * interval of the square-root-scale fitted value, both ends squared (not a prediction
+   * interval). src says so. v is null with a reason when 300 mL is outside volumeRange.
+   */
+  qmaxAt300: MetricValue
+  /** [min, max] voided volume the fit saw, mL */
+  volumeRange: [number, number]
+}
+
+/** A local day on which 3 or more sessions carry a late update. Annotate trends with it. */
+export interface UpdateEpoch {
+  day: string
+  sessionsAffected: number
+}
+
+export interface DerivedDataset {
+  schemaVersion: 1
+  generatedAt: string
+  /** true when built from synthetic data; every consumer shows a DEMO watermark */
+  demo: boolean
+  /**
+   * Revision of the exclusion list this dataset was built from (lowercase sha256 hex over
+   * the sorted excluded ids, src/cli/exclusion-revision.ts; the ids themselves are never
+   * written here). Written by the CLI's derive command, not by the pure derive function.
+   * Every publication point (OTLP, MCP, serve) refuses the dataset when it differs from
+   * the revision of the list in settings at that moment. Absent means "built with no
+   * exclusions" (older files, the synthetic demo).
+   */
+  exclusionRevision?: string
+  settings: DatasetSettings
+  registry: MetricDef[]
+  /** oldest first by (start, id) */
+  sessions: DerivedSession[]
+  /** every local day from the first to the last session inclusive, including empty days */
+  days: DerivedDay[]
+  /** keyed by metric id, one point per entry of `days`, only for trendable metrics */
+  baselines: Record<string, BaselinePoint[]>
+  /** fit over all eligible voids in the dataset; null when not producible */
+  qmaxFit: QmaxFit | null
+  lifetime: Record<string, MetricValue>
+  epochs: UpdateEpoch[]
+  coverage: {
+    firstDay: string | null
+    lastDay: string | null
+    daysWithSessions: number
+    daysTotal: number
+    /** share of voids with flowAvailable, null when there are no voids */
+    flowCoverage: number | null
+    /**
+     * Sessions derive received but left out of the dataset because their start time was
+     * unusable. Omitted or all zero when nothing was dropped.
+     */
+    sessionsDropped?: { implausibleStart: number; unparseableStart: number }
+  }
+}
+
+/** Entry point implemented by src/derive/index.ts. Pure: no I/O, no clock. */
+export type DeriveFn = (
+  sessions: ThroneSession[],
+  settings: Settings,
+  opts: { generatedAt: string; demo: boolean },
+) => DerivedDataset
+
+/**
+ * CLARIFICATIONS (after wave 1; no type changes):
+ *  - VoidRecord.t is the timestamp of the void's rows exactly as delivered. The API does not
+ *    document whether it marks the start or the end of the void (the day-one probe report
+ *    is meant to answer this). Consumers that need a start time treat t as the start; when
+ *    start + duration overruns the session they fall back to reading t as the end. Any
+ *    placement that differs from the delivered timestamp, or that had no timestamp at all,
+ *    must be labelled as modeled timing (a HUD item), never shown as measured.
+ *  - A consumer that meets a MetricKind outside the three contract values treats it as
+ *    'modeled' (the most cautious label).
+ *  - A session with deletedAt set is dropped from the dataset.
+ */
+
+/**
+ * CLARIFICATIONS (after the review rounds):
+ *  - Timestamps must be RFC 3339 with Z or an explicit offset; anything else is unusable,
+ *    whatever the host time zone. Ordering and equality of timestamps use the FULL wire
+ *    precision (fractional digits beyond milliseconds included); array order breaks ties
+ *    only between genuinely equal instants.
+ *  - A session whose start is outside [2015-01-01, generatedAt + 2 days] or unparseable is
+ *    dropped and counted in coverage.sessionsDropped.
+ *  - Among duplicate ids the version with the greatest `updated` wins (ties by canonical
+ *    JSON order), and its deletedAt, when set, suppresses the id.
+ *  - Negative volumes, flows, osmolality and durations are not measurements: v is null
+ *    with a reason, and they are excluded from every total.
+ *  - `baselines` for a void-scope or session-scope metric holds one DAILY MEDIAN per local
+ *    day. A daily median is arithmetic on measurements, so consumers present those series
+ *    as kind 'derived' and name them "daily median of ..."; only the individual
+ *    observations keep the kind 'measured'. Ordinal metrics (the Bristol type) are never
+ *    drawn with a continuous median +/- MAD band; show the category range or distribution.
+ *  - A day total (volume, time on the toilet) is null with a reason when any contributing
+ *    observation is unknown; a partial sum is never presented as the day's total.
+ *  - Vendor scores are validated against their documented ranges (gut health 0..100,
+ *    bathroom habits 1..4, Bristol 1..7); an out-of-range score is null with a reason, and
+ *    every consumer renders the validated value, never the raw wire value.
+ */
+
+/**
+ * MORE CLARIFICATIONS (round two):
+ *  - DerivedSession.end repeats start when the end time is unusable (durationS is null).
+ *  - Timestamps are EMITTED at millisecond precision; array order is authoritative for
+ *    sub-millisecond ties (derive sorts with the full wire precision before emitting).
+ *  - DerivedSession.scores holds validated values (null when out of the documented range).
+ *  - A lifetime total built from incomplete inputs is a labelled subtotal: its `src` says
+ *    how many observations contributed ("1250 of 1253 voids have a volume") and every
+ *    consumer shows that text next to the number.
+ *  - A day inside an observed gap (no sessions at all) has null day totals with the reason
+ *    "no sessions recorded (observed gap)", not 0: no device use is not the same as zero.
+ *  - BaselinePoint carries no kind; the provenance of a baseline series comes from
+ *    baselineSeriesInfo(def) in src/derive (daily median of a void- or session-scope
+ *    metric: derived; a day-scope metric: its registry kind).
+ */

@@ -1,0 +1,18 @@
+node_modules/
+dist/
+.env
+.env.*
+*.log
+.DS_Store
+test-results/
+playwright-report/
+coverage/
+*.tsbuildinfo
+.vite/
+# Real data never lives in the repo. The data directory defaults to ~/.opentoiletemetry.
+/data/
+/.opentoiletemetry/
+# Local editor and agent tooling state
+.claude/
+# Scratch renders for builders that cannot run a browser
+.render/

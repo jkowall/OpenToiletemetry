@@ -1,0 +1,37 @@
+# Gitleaks configuration. Extends the default ruleset and adds the Throne personal access token.
+title = "OpenToiletemetry gitleaks config"
+
+[extend]
+useDefault = true
+
+# Any Throne token, whatever follows thr_pat_: the redaction contract (src/contracts/throne.ts)
+# treats every thr_pat_ string as a secret, not only the live_ form, whatever characters the tail
+# contains (base64 `/` and `=` included). This rule matches the prefix and 8 or more non-whitespace,
+# non-quote characters, whatever the first one is. The documented placeholders and pattern spellings
+# are allowlisted below by an anchored match on their exact start, the same list as PLACEHOLDER_TAILS
+# in scripts/check-fixtures.ts. Shorter tails (under 8 characters) are left to the privacy guard,
+# which flags any tail that starts with a letter, digit, -, _ or +.
+[[rules]]
+id = "throne-personal-access-token"
+description = "Throne Personal API token"
+regex = '''thr_pat_[^\s"'`]{8,}'''
+keywords = ["thr_pat_"]
+tags = ["throne", "token"]
+
+# Fake tokens in tests and fixtures use the thr_pat_test_ prefix and are not secrets.
+[[allowlists]]
+description = "Synthetic test tokens"
+regexTarget = "match"
+regexes = ['''^thr_pat_test_[^\s"'`]*''']
+
+# Placeholders and pattern spellings: [REDACTED], [A-Za-z..., [^..., (?..., ${..., ...,
+# /.test( and |user- (also after thr_pat_live_). Anchored, so a token cannot hide behind one.
+[[allowlists]]
+description = "Documented token placeholders"
+regexTarget = "match"
+regexes = ['''^thr_pat_(?:live_)?(\[REDACTED\]|\[A-Za-z|\[\^|\(\?|\$\{|\.\.\.|/\.test\(|\|user-)''']
+
+# No file is exempt by path. The pattern spellings in this file and in the privacy guard
+# (scripts/check-fixtures.ts and its test) are covered by the two match allowlists above, and the
+# guard assembles every other prefix at run time, so the Throne rule and the default detectors
+# (generic keys, private keys and the rest) stay active in every file.

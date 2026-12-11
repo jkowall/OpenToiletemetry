@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenToiletemetry sim harness</title>
+    <style>
+      :root {
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        color: #1d2733;
+        background: #e9edf2;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        display: grid;
+        gap: 12px;
+      }
+      .bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+      }
+      .bar label {
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+      }
+      #scrub {
+        flex: 1 1 320px;
+      }
+      #time {
+        font-variant-numeric: tabular-nums;
+        min-width: 9ch;
+      }
+      canvas {
+        width: 100%;
+        height: min(72vh, 56vw);
+        background: #fff;
+        border: 1px solid #c7cfda;
+        border-radius: 8px;
+        display: block;
+      }
+      #log {
+        font: 12px ui-monospace, monospace;
+        color: #55616f;
+        min-height: 1.4em;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <label>Script <select id="script"></select></label>
+      <label>Skin <select id="skin"></select></label>
+      <button id="play" type="button">Play</button>
+      <input id="scrub" type="range" min="0" max="1000" step="1" value="0" aria-label="Scrub" />
+      <span id="time">0.0 s</span>
+      <label><input id="hud" type="checkbox" checked /> HUD</label>
+      <label><input id="burn" type="checkbox" /> Burn labels</label>
+      <button id="export" type="button" title="Draw frame at the current time as an export would">Export frame</button>
+    </div>
+    <canvas id="view"></canvas>
+    <div id="log"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

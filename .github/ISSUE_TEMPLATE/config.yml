@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/jkowall/OpenToiletemetry/security/advisories/new
+    about: Report privately through GitHub private vulnerability reporting. Never open a public issue for a security problem, and never include a token or real data.
+  - name: Questions and documentation
+    url: https://github.com/jkowall/OpenToiletemetry#readme
+    about: Setup, commands, the honesty model and the FAQ (docs/FAQ.md) are covered in the README and docs/.

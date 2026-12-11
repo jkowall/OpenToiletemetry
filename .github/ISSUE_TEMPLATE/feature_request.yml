@@ -1,0 +1,63 @@
+name: Feature request
+description: Propose a feature or a change in behaviour (for a new metric, use the metric proposal form)
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste an API token or real session data.** Do not attach real exports, screenshots of a real
+        account, raw API responses or session ids. Describe the idea with the synthetic demo data (`fixtures/demo`)
+        or `serve --demo` screenshots. Check [ROADMAP.md](https://github.com/jkowall/OpenToiletemetry/blob/main/ROADMAP.md)
+        first: some items are planned, and some are deliberately out of scope (a multi-user hosted service,
+        medical claims, calling the Throne API from the browser, any depiction of anatomy).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What you would like to happen. Commands, views or settings it touches.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - sync or store
+        - derive or metrics
+        - dashboard
+        - replay or export
+        - OTLP export
+        - MCP server
+        - context connectors
+        - documentation
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: honesty
+    attributes:
+      label: Provenance and data flow
+      description: |
+        Which values it would show and whether each is measured, derived or modeled. Whether any data would
+        leave the machine, and to where. Write "none" if neither applies.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to get the same result, including what you do today.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: The proposal stays in general wellness territory (no diagnosis, condition names, normal ranges or treatment advice).
+          required: true
+        - label: I did not include a token, a session id, or any real data.
+          required: true
